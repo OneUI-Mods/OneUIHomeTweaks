@@ -41,29 +41,41 @@ internal object EdgePanelNightModeHooks {
             val isRemake = configEvent.compatibleDeclaredField("d")
             val isOrientationChanged = configEvent.compatibleDeclaredField("e")
             val isNightChanged = configEvent.compatibleDeclaredField("f")
-            check(listOf(isSkip, isInit, isRemake, isOrientationChanged, isNightChanged).all { it.type == boolean })
+            val lastNight = observer.compatibleDeclaredField("i")
+            check(listOf(isSkip, isInit, isRemake, isOrientationChanged, isNightChanged, lastNight).all {
+                it.type == boolean
+            })
             val initialConfiguration = Configuration(app.resources.configuration)
             val configurations = WeakHashMap<Any, Configuration>()
             val main = Looper.getMainLooper()
 
             ModernHook.aroundMethod(classifier) { chain ->
-                val result = chain.proceed()
-                if (Looper.myLooper() !== main) return@aroundMethod result
-                val owner = chain.args[0] ?: return@aroundMethod result
+                if (Looper.myLooper() !== main) return@aroundMethod chain.proceed()
+                val owner = chain.args[0] ?: return@aroundMethod chain.proceed()
                 val current = chain.args[1] as Configuration
                 val previous = configurations.put(owner, Configuration(current)) ?: initialConfiguration
                 if (previous.diff(current) != ActivityInfo.CONFIG_UI_MODE ||
                     (previous.uiMode xor current.uiMode) != Configuration.UI_MODE_NIGHT_MASK ||
-                    !configEvent.isInstance(result) || isSkip.getBoolean(result) ||
-                    !isInit.getBoolean(result) || !isRemake.getBoolean(result) ||
-                    isOrientationChanged.getBoolean(result) || !isNightChanged.getBoolean(result) ||
-                    (context.invoke(owner) as Context).display?.displayId != Display.DEFAULT_DISPLAY
-                ) return@aroundMethod result
+                    lastNight.getBoolean(owner) != previous.isNightModeActive
+                ) return@aroundMethod chain.proceed()
+                val edgeContext = context.invoke(owner) as Context
+                if (edgeContext.display?.displayId != Display.DEFAULT_DISPLAY) return@aroundMethod chain.proceed()
 
-                // Samsung already refreshes panel views in place for an isRemake event. Keep
-                // that path for a colors-only change, without stopping the window's service.
-                event.newInstance(current, false, true, true, false, false).also {
-                    HookEntry.log("EDGE_PANEL_THEME_REBUILT_IN_PLACE")
+                // Only the geometry classifier sees the previous night bit. The consumer and
+                // the independent visibility repository both receive the real configuration.
+                val geometry = Configuration(current).apply { uiMode = previous.uiMode }
+                val classified = chain.proceed(arrayOf(owner, geometry))
+                lastNight.setBoolean(owner, current.isNightModeActive)
+                if (!configEvent.isInstance(classified)) return@aroundMethod classified
+                edgeContext.getSharedPreferences("appsedge_pref", Context.MODE_PRIVATE)
+                    .edit().putBoolean("reload_icon_cache", true).apply()
+
+                val remake = isRemake.getBoolean(classified)
+                event.newInstance(
+                    current, isSkip.getBoolean(classified), isInit.getBoolean(classified), remake,
+                    isOrientationChanged.getBoolean(classified), isNightChanged.getBoolean(classified),
+                ).also {
+                    if (!remake) HookEntry.log("EDGE_PANEL_THEME_KEPT_HANDLE_LAYOUT")
                 }
             }
             ModernHook.deoptimize(configurationChanged)
