@@ -10,7 +10,6 @@ import android.os.Looper
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
-import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -26,7 +25,6 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.text.Normalizer
-import java.util.Date
 import java.util.Locale
 import dev.ryuya.oneuihometweaks.AppPlaybackOptions.Filter
 import dev.ryuya.oneuihometweaks.AppPlaybackOptions.Sort
@@ -57,7 +55,6 @@ internal class AppPlaybackPage(
         preferences.getBoolean("system", false),
     )
     private val optionsMenu = AppPlaybackOptionsMenu(activity, { options }, ::selectOptions)
-    private val dateFormat = DateFormat.getDateFormat(activity)
     private var apps = emptyList<AppPlaybackOps.App>()
     private val style = AppPlaybackStyle(activity)
     private val index = AlphabeticIndex<String>(activity.resources.configuration.locales[0])
@@ -390,7 +387,6 @@ internal class AppPlaybackPage(
             label.text = app.label
             detail.text = listOfNotNull(
                 if (app.label in duplicates) pkg else null,
-                app.time?.let { dateFormat.format(Date(it)) },
                 when (app.mode) {
                     AppOpsManager.MODE_ALLOWED, AppOpsManager.MODE_IGNORED, AppOpsManager.MODE_ERRORED -> null
                     else -> modeLabel(app.mode)
