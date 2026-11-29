@@ -41,16 +41,24 @@ internal object AuxiliaryHostRuntime {
             if (app.packageName == SETTINGS) {
                 val editor = DeveloperAnimationHooks()
                 val startup = StockSettingsStartupHooks()
+                val playback = SoundPlaybackSettingsHook()
                 scope.onRetire(editor::close)
                 scope.onRetire(startup::close)
+                scope.onRetire(playback::close)
                 check(SystemUiHookScopes.bind(scope) {
                     val installed = editor.install(app, classLoader)
-                    if (installed) startup.install(app, classLoader)
+                    if (installed) {
+                        startup.install(app, classLoader)
+                        playback.install(app, classLoader)
+                    }
                     installed
                 })
                 check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
                 editor.reattachControllers(previousState)
-                currentState = editor::liveControllers
+                playback.reattach(previousState)
+                currentState = {
+                    (editor.liveControllers().asList() + playback.liveFragments().asList()).toTypedArray()
+                }
                 readyToRetire = { editor.readyForHotReload() && startup.readyForHotReload() }
             } else {
                 check(app.packageName == PREVIEW)
