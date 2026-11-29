@@ -157,7 +157,6 @@
     <string name="app_playback_title">App audio playback</string>
     <string name="app_playback_summary">Allow or mute playback for individual apps</string>
     <string name="app_playback_search">Search apps</string>
-    <string name="app_playback_loading">Loading apps…</string>
     <string name="app_playback_empty">No matching apps</string>
     <string name="app_playback_allow">Allow</string>
     <string name="app_playback_mute">Mute</string>

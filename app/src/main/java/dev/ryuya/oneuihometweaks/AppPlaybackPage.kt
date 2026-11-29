@@ -42,6 +42,7 @@ internal class AppPlaybackPage(
     private val writing = mutableSetOf<String>()
     private var closed = false
     private var loading = false
+    private var loaded = false
     private var apps = emptyList<AppPlaybackOps.App>()
     private val style = AppPlaybackStyle(activity)
     private val index = AlphabeticIndex<String>(activity.resources.configuration.locales[0])
@@ -66,7 +67,7 @@ internal class AppPlaybackPage(
 
     private val status = TextView(activity).apply {
         gravity = Gravity.CENTER
-        text = strings.getText(R.string.app_playback_loading)
+        visibility = View.GONE
         setPadding(dp(24), dp(24), dp(24), dp(24))
     }
 
@@ -99,13 +100,19 @@ internal class AppPlaybackPage(
 
     private val list = ListView(activity).apply {
         adapter = this@AppPlaybackPage.adapter
-        emptyView = status
+        visibility = View.INVISIBLE
         itemsCanFocus = true
         divider = null
         setSelector(android.R.color.transparent)
         setPadding(0, 0, 0, dp(8))
         clipToPadding = false
     }
+
+    private val content = FrameLayout(activity).apply {
+        addView(list, FrameLayout.LayoutParams(-1, -1))
+        addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+    }
+    private val progress = style.loadingView(content).apply { visibility = View.INVISIBLE }
 
     val view = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
@@ -131,8 +138,8 @@ internal class AppPlaybackPage(
             topMargin = dp(8)
             bottomMargin = dp(8)
         })
-        addView(status, LinearLayout.LayoutParams(-1, -2))
-        addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        content.addView(progress, FrameLayout.LayoutParams(-1, -1))
+        addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         requestFocus()
     }
 
@@ -151,6 +158,10 @@ internal class AppPlaybackPage(
     fun refresh() {
         if (loading || writing.isNotEmpty() || closed) return
         loading = true
+        if (!loaded) {
+            progress.visibility = View.VISIBLE
+            status.visibility = View.GONE
+        }
         background({
             val installed = ops.list()
             val keys = installed.associate { app ->
@@ -160,7 +171,9 @@ internal class AppPlaybackPage(
             Triple(installed, keys, repeated)
         }) { result ->
             loading = false
+            progress.visibility = View.INVISIBLE
             result.onSuccess { (installed, keys, repeated) ->
+                loaded = true
                 apps = installed
                 searchKeys = keys
                 duplicates = repeated
@@ -173,7 +186,10 @@ internal class AppPlaybackPage(
                 }
             }.onFailure {
                 HookEntry.log("APP_PLAYBACK_LIST " + it.javaClass.simpleName)
-                status.text = strings.getString(R.string.app_playback_failed)
+                if (!loaded) {
+                    status.text = strings.getText(R.string.app_playback_failed)
+                    status.visibility = View.VISIBLE
+                }
             }
         }
     }
@@ -197,6 +213,8 @@ internal class AppPlaybackPage(
             }
         }
         status.text = strings.getText(R.string.app_playback_empty)
+        status.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
+        list.visibility = if (visible.isEmpty()) View.INVISIBLE else View.VISIBLE
         adapter.notifyDataSetChanged()
     }
 

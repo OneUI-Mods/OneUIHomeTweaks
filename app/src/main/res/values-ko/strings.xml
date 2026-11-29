@@ -157,7 +157,6 @@
     <string name="app_playback_title">앱별 오디오 재생</string>
     <string name="app_playback_summary">앱별로 오디오 재생을 허용하거나 음소거합니다</string>
     <string name="app_playback_search">앱 검색</string>
-    <string name="app_playback_loading">앱 불러오는 중…</string>
     <string name="app_playback_empty">일치하는 앱 없음</string>
     <string name="app_playback_allow">허용</string>
     <string name="app_playback_mute">음소거</string>

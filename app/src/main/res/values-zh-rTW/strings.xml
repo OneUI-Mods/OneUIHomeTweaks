@@ -157,7 +157,6 @@
     <string name="app_playback_title">應用程式音訊播放</string>
     <string name="app_playback_summary">允許或靜音個別應用程式的音訊播放</string>
     <string name="app_playback_search">搜尋應用程式</string>
-    <string name="app_playback_loading">正在載入應用程式…</string>
     <string name="app_playback_empty">沒有相符的應用程式</string>
     <string name="app_playback_allow">允許</string>
     <string name="app_playback_mute">靜音</string>

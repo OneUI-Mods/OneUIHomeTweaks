@@ -5,6 +5,11 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ProgressBar
 
 /** Resolve the same palette and search glyph used by this Settings host. */
 internal class AppPlaybackStyle(private val activity: Activity) {
@@ -23,6 +28,17 @@ internal class AppPlaybackStyle(private val activity: Activity) {
     fun searchGlyph(): Drawable? {
         val id = activity.resources.getIdentifier("ic_search_find_magnifyingglass", "drawable", activity.packageName)
         return if (id == 0) null else activity.getDrawable(id)?.mutate()?.apply { setTint(secondary) }
+    }
+
+    fun loadingView(parent: ViewGroup): View {
+        val id = activity.resources.getIdentifier("loading_container", "layout", activity.packageName)
+        if (id != 0) return activity.layoutInflater.inflate(id, parent, false)
+        return FrameLayout(activity).apply {
+            addView(
+                ProgressBar(activity, null, android.R.attr.progressBarStyleLarge),
+                FrameLayout.LayoutParams(-2, -2, Gravity.CENTER),
+            )
+        }
     }
 
     fun pill() = GradientDrawable().apply {
