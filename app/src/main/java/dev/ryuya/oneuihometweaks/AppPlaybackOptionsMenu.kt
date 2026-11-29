@@ -96,7 +96,8 @@ internal class AppPlaybackOptionsMenu(
             setOnClickListener { system.isChecked = !system.isChecked }
         }
         val builder = builderType.getConstructor(Context::class.java).newInstance(activity)
-        builderType.getMethod("setTitle", CharSequence::class.java).invoke(builder, title)
+        builderType.getMethod("setTitle", Int::class.javaPrimitiveType)
+            .invoke(builder, id("sec_filter_and_sort_by", "string"))
         builderType.getMethod("setView", View::class.java).invoke(builder, body)
         val confirm = DialogInterface.OnClickListener { _, _ ->
             val picked = AppPlaybackOptions(
