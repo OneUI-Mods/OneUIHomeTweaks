@@ -407,10 +407,11 @@ class HookEntry : XposedModule() {
                     context = app
                     val prepare: () -> Unit = {
                         DexSymbols.configure(app)
-                        DexSymbols.whenPrepared(app) {
+                        val reviewed = HookCompatibility.isCurrentSupported()
+                        DexSymbols.whenPrepared(app, requireProof = !reviewed) {
                             try {
                                 if (
-                                    !HookCompatibility.isCurrentSupported() ||
+                                    (!reviewed && !isVerifiedAndroid17Target(p.classLoader)) ||
                                         ("SM-S948Q" != Build.MODEL) ||
                                         Process.myUid() / 100000 != 0
                                 ) {
@@ -474,11 +475,15 @@ class HookEntry : XposedModule() {
         )
     }
 
+    private fun isVerifiedAndroid17Target(loader: ClassLoader?): Boolean =
+        Build.VERSION.SDK_INT == 37 && "samsung".equals(Build.MANUFACTURER, ignoreCase = true) &&
+            Build.MODEL == "SM-S948Q" && DexSymbols.provenTarget(loader)
+
     private fun installLauncher(p: HookEntry.TargetPackage, app: Application) {
         if (HookEntry.LAUNCHER != p.packageName || HookEntry.LAUNCHER != p.processName) return
         try {
             if (
-                !HookCompatibility.isCurrentSupported() ||
+                (!HookCompatibility.isCurrentSupported() && !isVerifiedAndroid17Target(p.classLoader)) ||
                     !"samsung".equals(Build.MANUFACTURER, ignoreCase = true) ||
                     ("SM-S948Q" != Build.MODEL) ||
                     Process.myUid() / 100000 != 0 ||

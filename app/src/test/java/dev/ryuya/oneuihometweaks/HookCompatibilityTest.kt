@@ -64,6 +64,8 @@ open class HookCompatibilityTest {
         assertFalse(HookCompatibility.supportsRecentsFocus(36, "other-firmware"))
         assertFalse(HookCompatibility.supportsRecentsFocus(37, Android16Hooks.FINGERPRINT))
         assertTrue(HookCompatibility.supportsRecentsFocus(37, Android17Hooks.FINGERPRINT))
+        assertTrue(HookCompatibility.supportsRecentsFocus(37, Android17Hooks.BZJC_FINGERPRINT))
+        assertTrue(HookCompatibility.matchesClockBuild(37, Android17Hooks.BZJC_BUILD))
         assertFalse(HookCompatibility.supportsRecentsFocus(36, Android17Hooks.FINGERPRINT))
         assertFalse(HookCompatibility.supportsRecentsFocus(37, "other-firmware"))
     }

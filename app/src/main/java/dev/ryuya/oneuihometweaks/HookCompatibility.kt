@@ -72,7 +72,7 @@ object HookCompatibility {
     fun matchesClockBuild(sdk: Int, display: String?): Boolean {
         return when (HookCompatibility.platform(sdk)) {
             HookCompatibility.Platform.ANDROID_16 -> (Android16Hooks.BUILD == display)
-            HookCompatibility.Platform.ANDROID_17 -> (Android17Hooks.BUILD == display)
+            HookCompatibility.Platform.ANDROID_17 -> Android17Hooks.matchesBuild(display)
             HookCompatibility.Platform.UNSUPPORTED -> false
         }
     }

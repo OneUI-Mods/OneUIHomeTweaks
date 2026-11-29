@@ -6,7 +6,7 @@ internal object DexKitConfig {
     val MODULE_VERSION
         get() = dev.ryuya.oneuihometweaks.BuildConfig.VERSION_CODE
 
-    const val PROFILE_HASH = "ea9838826a2b31edafd21ca06b6e8fe93ea404c05033c4f87c03149df9d42b5d"
+    const val PROFILE_HASH = "44727dd9ecf81b0a65b87101671520716355c0500f482b8efdf37b55a57069fa"
     const val LAYOUT_RULE = "layout-v3:"
     const val VOLUMESTAR_RULE = "volumestar-v3"
     val FEATURE_PREFIXES =

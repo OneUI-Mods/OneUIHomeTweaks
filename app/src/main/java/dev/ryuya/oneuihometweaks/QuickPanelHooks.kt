@@ -58,7 +58,8 @@ class QuickPanelHooks {
     fun install(app: Context?, loader: ClassLoader?) {
         context = app
         try {
-            if (!HookCompatibility.matchesClockBuild(Build.VERSION.SDK_INT, Build.DISPLAY))
+            if (!HookCompatibility.matchesClockBuild(Build.VERSION.SDK_INT, Build.DISPLAY) &&
+                !dev.ryuya.oneuihometweaks.compat.DexSymbols.provenTarget(loader))
                 throw UnsupportedOperationException("Unreviewed Quick Panel firmware")
             adapter =
                 when (Build.VERSION.SDK_INT) {
