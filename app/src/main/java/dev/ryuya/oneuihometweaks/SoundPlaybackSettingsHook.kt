@@ -34,6 +34,8 @@ internal class SoundPlaybackSettingsHook {
         val setKey = preference.compatibleMethod("setKey", String::class.java)
         val setTitle = preference.compatibleMethod("setTitle", CharSequence::class.java)
         val setSummary = preference.compatibleMethod("setSummary", CharSequence::class.java)
+        val getOrder = preference.compatibleMethod("getOrder")
+        val setOrder = preference.compatibleMethod("setOrder", Int::class.javaPrimitiveType)
         val setPersistent = preference.compatibleMethod("setPersistent", Boolean::class.javaPrimitiveType)
         val listen = preference.compatibleMethod("setOnPreferenceClickListener", click)
 
@@ -49,6 +51,9 @@ internal class SoundPlaybackSettingsHook {
             setTitle.invoke(item, strings.getText(R.string.app_playback_title))
             setSummary.invoke(item, strings.getText(R.string.app_playback_summary))
             setPersistent.invoke(item, false)
+            val anchor = find.invoke(screen, "multi_sound") ?: find.invoke(screen, "sound_effect")
+            val order = anchor?.let { getOrder.invoke(it) as Int }
+            if (order != null && order < Int.MAX_VALUE) setOrder.invoke(item, order + 1)
             val listener = Proxy.newProxyInstance(click.classLoader, arrayOf(click)) { proxy, method, args ->
                 when (method.name) {
                     "onPreferenceClick" -> {

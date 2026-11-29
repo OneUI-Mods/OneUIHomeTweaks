@@ -17,6 +17,8 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
+import java.text.Normalizer
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /** An app picker owned by the visible Sound and vibration screen. */
@@ -33,6 +35,7 @@ internal class AppPlaybackDialog(
     private var busy = false
     private var apps = emptyList<AppPlaybackOps.App>()
     private var visible = apps
+    private var searchKeys = emptyMap<String, String>()
     private lateinit var search: EditText
     private lateinit var items: ListView
     private lateinit var status: TextView
@@ -97,6 +100,9 @@ internal class AppPlaybackDialog(
         background({ ops.list() }) { result ->
             result.onSuccess {
                 apps = it
+                searchKeys = it.associate { app ->
+                    app.info.packageName to normalize(app.label + " " + app.info.packageName)
+                }
                 search.isEnabled = true
                 filter()
             }.onFailure {
@@ -107,12 +113,14 @@ internal class AppPlaybackDialog(
     }
 
     private fun filter() {
-        val query = search.text.toString().trim()
-        visible = apps.filter { it.label.contains(query, ignoreCase = true) ||
-            it.info.packageName.contains(query, ignoreCase = true) }
+        val query = normalize(search.text.toString()).trim()
+        visible = apps.filter { searchKeys.getValue(it.info.packageName).contains(query) }
         status.text = strings.getString(R.string.app_playback_empty)
         adapter.notifyDataSetChanged()
     }
+
+    private fun normalize(text: String): String =
+        Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
 
     private fun openChoices(app: AppPlaybackOps.App) {
         val selected = when (app.mode) {
