@@ -150,7 +150,7 @@ class HookEntry : XposedModule() {
         return when (processName) {
             LAUNCHER -> retireLauncher(param::setSavedInstanceState)
             "com.android.systemui" -> SystemUiCodeRuntime.handOff(param::setSavedInstanceState)
-            AuxiliaryHostRuntime.SETTINGS, AuxiliaryHostRuntime.PREVIEW ->
+            AuxiliaryHostRuntime.PREVIEW ->
                 AuxiliaryHostRuntime.handOff(param::setSavedInstanceState)
             else -> false
         }
@@ -170,7 +170,7 @@ class HookEntry : XposedModule() {
         when (param.processName) {
             LAUNCHER -> resumeLauncher(state, discardPrevious)
             "com.android.systemui" -> SystemUiCodeRuntime.resume(state, discardPrevious)
-            AuxiliaryHostRuntime.SETTINGS, AuxiliaryHostRuntime.PREVIEW ->
+            AuxiliaryHostRuntime.PREVIEW ->
                 AuxiliaryHostRuntime.resume(state, discardPrevious)
             else -> error("Unsupported hot-update target ${param.processName}")
         }

@@ -79,7 +79,6 @@ class MainActivity : AppCompatActivity() {
             HomeUnlockMotion.KEY,
             "icon_overlap_fix",
             LauncherGraphicsTrim.KEY,
-            "settings_enabled",
         )
     private val switchIds: IntArray? =
         intArrayOf(
@@ -100,7 +99,6 @@ class MainActivity : AppCompatActivity() {
             R.id.home_unlock_motion,
             R.id.icon_overlap_fix,
             R.id.home_graphics_trim,
-            R.id.settings_enabled,
         )
     private val reports: ContentObserver =
         object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -448,18 +446,8 @@ class MainActivity : AppCompatActivity() {
                 recreate()
             },
         )
-        requireViewById<View>(R.id.open_developer_options)
-            .setOnClickListener(
-                android.view.View.OnClickListener { v: View? ->
-                    try {
-                        startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-                    } catch (error: ActivityNotFoundException) {
-                        snack(R.string.reload_failed)
-                    }
-                },
-            )
         val cards = requireViewById<LinearLayout>(R.id.status_cards)
-        statusCards = arrayOfNulls<HookStatusCard>(10)
+        statusCards = arrayOfNulls<HookStatusCard>(9)
         val titles =
             intArrayOf(
                 R.string.scope_home,
@@ -471,7 +459,6 @@ class MainActivity : AppCompatActivity() {
                 R.string.diy_icon_grid,
                 R.string.recents_live_tile,
                 R.string.recents_focus_mode,
-                R.string.scope_settings,
             )
         for (i in statusCards!!.indices) {
             statusCards!![i] = HookStatusCard(this, titles[i])

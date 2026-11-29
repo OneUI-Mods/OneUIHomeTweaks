@@ -27,7 +27,6 @@ internal object DexKitConfig {
         )
     val TARGETS =
         setOf(
-            "com.android.settings",
             "com.android.systemui",
             "com.samsung.android.app.dressroom",
             "com.samsung.android.app.homestar",
@@ -40,7 +39,6 @@ internal object DexKitConfig {
             "com.sec.android.app.launcher",
             "com.android.systemui",
             "com.samsung.android.app.dressroom",
-            "com.android.settings",
         )
     val CLASSES_BY_TARGET =
         mapOf(
@@ -212,42 +210,6 @@ internal object DexKitConfig {
                     "com.samsung.systemui.volumestar.VolumeStarImpl",
                     "f6.o",
                     "z5.b",
-                ),
-            "com.android.settings" to
-                listOf(
-                    "androidx.appcompat.app.AlertDialog\$Builder",
-                    "androidx.compose.foundation.layout.BoxWithConstraintsScopeImpl",
-                    "androidx.compose.foundation.layout.SizeKt",
-                    "androidx.compose.runtime.Composer",
-                    "androidx.compose.runtime.CompositionContext",
-                    "androidx.compose.runtime.CompositionLocal",
-                    "androidx.compose.runtime.CompositionLocalKt",
-                    "androidx.compose.runtime.ProvidableCompositionLocal",
-                    "androidx.compose.runtime.ProvidedValue",
-                    "androidx.compose.runtime.Recomposer",
-                    "androidx.compose.runtime.State",
-                    "androidx.compose.ui.Modifier",
-                    "androidx.compose.ui.platform.AndroidCompositionLocals_androidKt",
-                    "androidx.compose.ui.platform.AndroidUiDispatcher",
-                    "androidx.compose.ui.platform.ComposeView",
-                    "androidx.compose.ui.platform.CompositionLocalsKt",
-                    "androidx.lifecycle.Lifecycle\$State",
-                    "androidx.lifecycle.LifecycleOwner",
-                    "androidx.lifecycle.LifecycleRegistry",
-                    "androidx.lifecycle.ViewTreeLifecycleOwner",
-                    "androidx.lifecycle.compose.FlowExtKt",
-                    "androidx.lifecycle.compose.LocalLifecycleOwnerKt",
-                    "androidx.preference.DialogPreference",
-                    "androidx.preference.Preference",
-                    "androidx.savedstate.SavedStateRegistryController",
-                    "androidx.savedstate.SavedStateRegistryOwner",
-                    "androidx.savedstate.ViewTreeSavedStateRegistryOwner",
-                    "kotlinx.coroutines.BuildersKt",
-                    "kotlinx.coroutines.CoroutineExceptionHandler",
-                    "kotlinx.coroutines.CoroutineScope",
-                    "kotlinx.coroutines.CoroutineScopeKt",
-                    "kotlinx.coroutines.CoroutineStart",
-                    "kotlinx.coroutines.flow.StateFlow",
                 ),
             "com.sec.android.app.launcher" to
                 listOf(
@@ -627,7 +589,6 @@ internal object DexKitConfig {
             "com.samsung.android.app.homestar" to setOf(1750005030L, 1800005036L),
             "com.samsung.android.app.smartcapture" to setOf(617609000L, 624429000L),
             "com.samsung.android.soundassistant" to setOf(850000002L, 900000011L),
-            "com.android.settings" to setOf(37L),
             "com.sec.android.app.launcher" to setOf(1750305027L, 1800705053L),
             "com.android.systemui" to setOf(36L, 37L),
             "com.samsung.android.app.dressroom" to setOf(295090000L, 301038000L),
@@ -645,7 +606,6 @@ internal object DexKitConfig {
                 ),
             37 to
                 setOf(
-                    "com.android.settings",
                     "com.android.systemui",
                     "com.samsung.android.app.dressroom",
                     "com.samsung.android.app.homestar",

@@ -46,7 +46,9 @@ class ConfigProvider : ContentProvider() {
         sort: String?,
     ): Cursor {
         require(ConfigProvider.URI == uri) { "Unknown URI" }
-        if (Binder.getCallingUid() != Process.myUid()) hostCaller()
+        // Read-only compatibility for moving the animation-editor preference to Galaxy Settings Tools.
+        val legacySettings = Binder.getCallingUid() == Process.SYSTEM_UID && callingPackage == "com.android.settings"
+        if (Binder.getCallingUid() != Process.myUid() && !legacySettings) hostCaller()
         val p = getContext()!!.getSharedPreferences(ConfigProvider.PREFS, Context.MODE_PRIVATE)
         val c =
             MatrixCursor(
@@ -262,7 +264,6 @@ class ConfigProvider : ContentProvider() {
                 "com.sec.android.app.launcher",
                 "com.android.systemui",
                 "com.samsung.android.app.dressroom",
-                "com.android.settings",
             )
 
         @JvmField
@@ -271,8 +272,7 @@ class ConfigProvider : ContentProvider() {
                 "home_enabled",
                 "systemui_enabled",
                 "preview_enabled",
-                "settings_enabled",
             )
-        @JvmField val HOST_STATUS_CARDS: IntArray? = intArrayOf(0, 1, 2, 9)
+        @JvmField val HOST_STATUS_CARDS: IntArray? = intArrayOf(0, 1, 2)
     }
 }

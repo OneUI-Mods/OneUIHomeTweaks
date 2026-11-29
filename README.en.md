@@ -38,7 +38,6 @@ Page-size notifications also reapply alignment after the first measurement, avoi
 | Live-wallpaper page notifications | Notify the wallpaper of home-page position, including Home Up freestyle mode |
 | Wallpaper and style preview | Show the live wallpaper currently drawn on the home screen |
 | Quick Panel | Android 16-style shared backgrounds; separately adjust brightness/volume bar thickness and dark/light-mode and sound-mode button sizes. Range 25–200%; 100% is the selected design's default. Includes 110%/105% old-design presets and an embedded stock-component preview (normal design still under validation). Defaults OFF |
-| Developer animation scales | Enter window, transition, and animator scales in 0.01 increments, with plus/minus buttons, a slider, and reset. Targets Android 17 / One UI 9 BZI9 |
 | Volume panel | Follow system / light / dark, including Sound Assistant's additional panel |
 | Status-bar date | Move an already-visible date to the left of the clock. Visibility and format follow OS / QuickStar settings. Defaults OFF |
 
@@ -94,7 +93,7 @@ Distributed APKs are release builds signed with a dedicated key. Early debug bui
 
 ## Fine-grained animation scales
 
-On Android 17 / One UI 9 BZI9, add Settings to Vector's scope and reopen Settings. Enable **Developer animation scales** in this app's **Display** tab, then open the window, transition, or animator item in Developer options.
+Developer animation scale controls and per-app audio playback have moved to Galaxy Settings Tools.
 
 Enter 0.00–10.00 in 0.01 increments, or use the plus/minus buttons and slider. Lower values are faster; 0 disables animation. **Default** resets the input to 1.00, and **Save** applies it. Canceling or going back changes nothing. The three values are saved independently and the list shows the actual scales.
 

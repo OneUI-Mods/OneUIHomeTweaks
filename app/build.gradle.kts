@@ -36,8 +36,8 @@ android {
         applicationId = "dev.ryuya.oneuihometweaks"
         minSdk = 37
         targetSdk = 37
-        versionCode = 345
-        versionName = "0.21.278"
+        versionCode = 346
+        versionName = "0.21.279"
         buildConfigField(
             "boolean", "HEAP_DUMP_AFTER_RELOAD",
             (providers.gradleProperty("heapDumpAfterReload").orNull == "true").toString(),
@@ -105,14 +105,6 @@ android {
         buildConfigField(
             "boolean", "STOCK_WIDGET_BROADCAST_WORKER",
             (providers.gradleProperty("stockWidgetBroadcastWorker").orNull == "true").toString(),
-        )
-        buildConfigField(
-            "boolean", "STOCK_SETTINGS_ACCOUNT_PROFILE_WORKER",
-            (providers.gradleProperty("stockSettingsAccountProfileWorker").orNull == "true").toString(),
-        )
-        buildConfigField(
-            "boolean", "STOCK_SETTINGS_CATEGORY_QUERIES",
-            (providers.gradleProperty("stockSettingsCategoryQueries").orNull == "true").toString(),
         )
         buildConfigField(
             "boolean", "LAUNCHER_PREPARE_LIVE_ICON_BITMAPS",

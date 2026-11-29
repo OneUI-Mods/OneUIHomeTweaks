@@ -9,9 +9,8 @@ import android.os.SystemClock
 import dev.ryuya.oneuihometweaks.compat.DexRuntimeCache
 import dev.ryuya.oneuihometweaks.compat.DexSymbols
 
-/** Owns either the Settings editor or the wallpaper preview in its host process. */
+/** Owns the wallpaper preview in its host process. */
 internal object AuxiliaryHostRuntime {
-    const val SETTINGS = "com.android.settings"
     const val PREVIEW = "com.samsung.android.app.dressroom"
     private val main = Handler(Looper.getMainLooper())
     private var host: Application? = null
@@ -38,46 +37,20 @@ internal object AuxiliaryHostRuntime {
         if (host != null) return
         val scope = SystemUiHookScope { HookEntry.log("AUXILIARY_HOST_SCOPE $it") }
         try {
-            if (app.packageName == SETTINGS) {
-                val editor = DeveloperAnimationHooks()
-                val startup = StockSettingsStartupHooks()
-                val playback = SoundPlaybackSettingsHook()
-                scope.onRetire(editor::close)
-                scope.onRetire(startup::close)
-                scope.onRetire(playback::close)
-                check(SystemUiHookScopes.bind(scope) {
-                    val installed = editor.install(app, classLoader)
-                    if (installed) {
-                        startup.install(app, classLoader)
-                        playback.install(app, classLoader)
-                    }
-                    installed
-                })
-                check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
-                editor.reattachControllers(previousState)
-                playback.reattach(previousState)
-                currentState = {
-                    (editor.liveControllers().asList() + playback.liveState()).toTypedArray()
-                }
-                readyToRetire = {
-                    editor.readyForHotReload() && startup.readyForHotReload() && playback.readyForHotReload()
-                }
-            } else {
-                check(app.packageName == PREVIEW)
-                if (Build.VERSION.SDK_INT < 36) error("Wallpaper preview requires Android 16")
-                val preview = PreviewHooks()
-                scope.onRetire(preview::close)
-                if (BuildConfig.PREVIEW_HOST_RELEASE && app.packageName == Application.getProcessName()) {
-                    val release = PreviewHostRelease(app)
-                    scope.onRetire(release::close)
-                    release.install()
-                }
-                SystemUiHookScopes.bind(scope) { preview.install(app, classLoader) }
-                check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
-                if (previousState.isNotEmpty()) preview.reconnect(previousState)
-                currentState = preview::currentState
-                readyToRetire = preview::readyForHotReload
+            check(app.packageName == PREVIEW)
+            if (Build.VERSION.SDK_INT < 36) error("Wallpaper preview requires Android 16")
+            val preview = PreviewHooks()
+            scope.onRetire(preview::close)
+            if (BuildConfig.PREVIEW_HOST_RELEASE && app.packageName == Application.getProcessName()) {
+                val release = PreviewHostRelease(app)
+                scope.onRetire(release::close)
+                release.install()
             }
+            SystemUiHookScopes.bind(scope) { preview.install(app, classLoader) }
+            check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
+            if (previousState.isNotEmpty()) preview.reconnect(previousState)
+            currentState = preview::currentState
+            readyToRetire = preview::readyForHotReload
         } catch (error: Throwable) {
             // Remove partially registered hooks and any observers before a later retry.
             if (!SystemUiHookScopes.tryRetire {}) scope.close()
@@ -120,7 +93,7 @@ internal object AuxiliaryHostRuntime {
     fun resume(state: Array<*>, discardPrevious: () -> Unit) {
         val app = requireNotNull(state.getOrNull(0) as? Application)
         val classLoader = requireNotNull(state.getOrNull(1) as? ClassLoader)
-        check((app.packageName == SETTINGS || app.packageName == PREVIEW) && HostStartupGate.unlocked(app))
+        check(app.packageName == PREVIEW && HostStartupGate.unlocked(app))
         check(MainThreadReload.run(main) {
             reconnectState = state
             DexRuntimeCache.importProofs(state.getOrNull(3))
