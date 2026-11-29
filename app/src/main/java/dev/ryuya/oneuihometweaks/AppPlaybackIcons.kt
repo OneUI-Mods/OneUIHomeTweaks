@@ -8,7 +8,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.util.LruCache
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /** Keep icon loads ahead of the viewport without queuing work for rows a fling has passed. */
 internal class AppPlaybackIcons(
@@ -19,12 +21,14 @@ internal class AppPlaybackIcons(
     data class Key(val packageName: String, val uid: Int, val sourceDir: String?, val resource: Int)
 
     private val main = Handler(Looper.getMainLooper())
-    private val workers = Executors.newFixedThreadPool(WORKERS) { task ->
+    private val workers = ThreadPoolExecutor(
+        WORKERS, WORKERS, 1L, TimeUnit.SECONDS, ArrayBlockingQueue(WORKERS),
+    ) { task ->
         Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             task.run()
         }, "AppPlaybackIcon")
-    }
+    }.apply { allowCoreThreadTimeOut(true) }
     private val cache = object : LruCache<Key, Bitmap>(6 * 1024 * 1024) {
         override fun sizeOf(key: Key, value: Bitmap): Int = value.allocationByteCount
     }

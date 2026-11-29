@@ -70,9 +70,9 @@ internal class SoundPlaybackSettingsHook {
         val lifecycle = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) = Unit
-            override fun onActivityResumed(activity: Activity) { pages[activity]?.refresh() }
+            override fun onActivityResumed(activity: Activity) { pages[activity]?.resume() }
             override fun onActivityPaused(activity: Activity) = Unit
-            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) { pages[activity]?.stop() }
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {
                 val state = pages[activity]?.state() ?: return
                 outState.putString(QUERY, state[0] as String)

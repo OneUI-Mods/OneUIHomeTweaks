@@ -42,6 +42,7 @@ internal class AppPlaybackPage(
     private val writing = mutableSetOf<String>()
     private var closed = false
     private var loading = false
+    private var stopped = false
     private var loaded = false
     private var apps = emptyList<AppPlaybackOps.App>()
     private val style = AppPlaybackStyle(activity)
@@ -165,7 +166,18 @@ internal class AppPlaybackPage(
         refresh()
     }
 
-    fun refresh() {
+    fun resume() {
+        stopped = false
+        targetIcons(list.firstVisiblePosition, list.childCount)
+        refresh()
+    }
+
+    fun stop() {
+        stopped = true
+        icons.target(emptyList())
+    }
+
+    private fun refresh() {
         if (loading || writing.isNotEmpty() || closed) return
         loading = true
         if (!loaded) {
@@ -231,7 +243,7 @@ internal class AppPlaybackPage(
     }
 
     private fun targetIcons(first: Int, count: Int) {
-        if (closed || visible.isEmpty()) return
+        if (closed || stopped || visible.isEmpty()) return
         val start = first.coerceIn(0, visible.lastIndex)
         val screen = count.takeIf { it > 0 } ?: 12
         val end = (start + screen).coerceAtMost(visible.size)
