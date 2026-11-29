@@ -1,8 +1,6 @@
 package dev.ryuya.oneuihometweaks
 
-import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.DialogInterface
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
@@ -12,805 +10,459 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.Settings
-import android.provider.Settings.Global
 import android.util.Log
-import android.view.MenuItem
 import android.view.View
-import android.widget.AdapterView
-import android.widget.AdapterView.OnItemClickListener
+import android.view.ViewStub
 import android.widget.ArrayAdapter
-import android.widget.CompoundButton
-import android.widget.CompoundButton.OnCheckedChangeListener
-import android.widget.Filter.FilterListener
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
-import androidx.core.view.OnApplyWindowInsetsListener
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsCompat.Type
+import androidx.core.view.doOnLayout
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
-import com.google.android.material.navigation.NavigationBarView.OnItemSelectedListener
+import com.google.android.material.slider.Slider
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.jvm.JvmStatic
-import kotlin.math.max
-import kotlin.math.min
 
 class MainActivity : AppCompatActivity() {
-    private val commands: ExecutorService? = Executors.newSingleThreadExecutor()
-    private var root: View? = null
-    private var prefs: SharedPreferences? = null
-    private var statusCards: Array<HookStatusCard?>? = null
-    private var statusRequest: Long = 0
-    private var focusStatusRequest: Long = 0
-    private var gridSave: GridSaveUi? = null
-    private val modes: IntArray = IntArray(3)
-    private val modeIds: IntArray? = intArrayOf(R.id.label_mode, R.id.drawer_mode, R.id.volume_mode)
-    private val keys: Array<String?>? = arrayOf<String?>("label", "drawer", "volume")
-    private val switches: Array<String?>? =
-        arrayOf<String?>(
-            "enabled",
-            "home_enabled",
-            "systemui_enabled",
-            InteractionRefresh.KEY,
-            "preview_enabled",
-            "pages",
-            "preview",
-            "recents_hide_bar",
-            "hide_circle_search",
-            "recents_live_tile",
-            "clock_date_left",
-            "diy_icon_grid",
-            "diy_avoid_widgets",
-            "folder_return",
-            HomeUnlockMotion.KEY,
-            "icon_overlap_fix",
-            LauncherGraphicsTrim.KEY,
-        )
-    private val switchIds: IntArray? =
-        intArrayOf(
-            R.id.master,
-            R.id.home_enabled,
-            R.id.systemui_enabled,
-            R.id.interaction_refresh,
-            R.id.preview_enabled,
-            R.id.pages,
-            R.id.preview,
-            R.id.recents_hide_bar,
-            R.id.hide_circle_search,
-            R.id.recents_live_tile,
-            R.id.clock_date_left,
-            R.id.diy_icon_grid,
-            R.id.diy_avoid_widgets,
-            R.id.folder_return,
-            R.id.home_unlock_motion,
-            R.id.icon_overlap_fix,
-            R.id.home_graphics_trim,
-        )
-    private val reports: ContentObserver =
-        object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(self: Boolean, uri: Uri?) {
-                showStatus()
-                if (gridSave != null) gridSave!!.result()
-            }
-        }
+    private enum class Tab(val item: Int, val stub: Int) {
+        HOME(R.id.nav_home, R.id.page_stub_0),
+        APPEARANCE(R.id.nav_appearance, R.id.page_stub_1),
+        STATUS(R.id.nav_status, R.id.page_stub_2),
+        SETTINGS(R.id.nav_settings, R.id.page_stub_3),
+    }
 
-    public override fun onCreate(state: Bundle?) {
+    private data class FocusSettings(val focus: Boolean, val keepHome: Boolean, val keepRecents: Boolean) {
+        val retainsLauncher: Boolean get() = keepHome || keepRecents
+    }
+    private data class FocusStatus(val settings: FocusSettings, val reply: Bundle?)
+
+    private val commands = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var root: View
+    private lateinit var prefs: SharedPreferences
+    private lateinit var gridSave: GridSaveUi
+    private val pages = arrayOfNulls<View>(Tab.entries.size)
+    private var scrollPositions = IntArray(Tab.entries.size)
+    private var currentTab: Tab? = null
+    private var resumed = false
+
+    private var homeStatus: TextView? = null
+    private var activateFocus: View? = null
+    private var statusUi: MainStatusUi? = null
+    private var statusRequest = 0L
+    private var statusQueued = false
+    private var configQueued = false
+    private var configAffectsFocus = false
+    private var focusApplyRunning = false
+    private var focusApplyPending = false
+    private var focusStatusRunning = false
+    private var nextFocusStatus: FocusSettings? = null
+    private var focusStatus: FocusStatus? = null
+    private val retentionSupported by lazy(LazyThreadSafetyMode.NONE) {
+        StockLauncherActivityRetention.supportsDevice()
+    }
+    private val reports = object : ContentObserver(main) {
+        override fun onChange(self: Boolean, uri: Uri?) {
+            gridSave.result()
+            requestVisibleStatus()
+        }
+    }
+    private val refreshStatus = Runnable {
+        statusQueued = false
+        if (resumed) refreshVisibleStatus()
+    }
+    private val dispatchConfig = Runnable {
+        configQueued = false
+        contentResolver.notifyChange(ConfigProvider.URI!!, null)
+        if (configAffectsFocus) {
+            configAffectsFocus = false
+            applyFocus()
+        }
+        requestVisibleStatus()
+    }
+
+    override fun onCreate(state: Bundle?) {
         AppUiTheme.apply(this)
         super.onCreate(state)
-        WindowCompat.setDecorFitsSystemWindows(getWindow(), false)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
-        root = requireViewById<View>(R.id.root)
-        ViewCompat.setOnApplyWindowInsetsListener(
-            root!!,
-            OnApplyWindowInsetsListener { view: View?, insets: WindowInsetsCompat? ->
-                val safe = insets!!.getInsets(Type.systemBars() or Type.displayCutout())
-                view!!.setPadding(safe.left, safe.top, safe.right, safe.bottom)
-                WindowInsetsCompat.CONSUMED
-            },
-        )
-        ViewCompat.requestApplyInsets(root!!)
-        val night: Boolean =
-            ((getResources().getConfiguration().uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                Configuration.UI_MODE_NIGHT_YES)
-        val controller = WindowCompat.getInsetsController(getWindow(), root!!)
-        controller.setAppearanceLightStatusBars(!night)
-        controller.setAppearanceLightNavigationBars(!night)
+        root = requireViewById(R.id.root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(root)
+        val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        WindowCompat.getInsetsController(window, root).apply {
+            isAppearanceLightStatusBars = !night
+            isAppearanceLightNavigationBars = !night
+        }
+
         prefs = getSharedPreferences(ConfigProvider.PREFS, Context.MODE_PRIVATE)
-        if (prefs!!.contains("recents_portrait")) prefs!!.edit().remove("recents_portrait").apply()
-        requireViewById<View>(R.id.layout_diagnostics)
-            .setOnClickListener(
-                android.view.View.OnClickListener { view: View? ->
-                    startActivity(Intent(this, HomeLayoutActivity::class.java))
-                },
-            )
-        for (i in modeIds!!.indices) {
-            val index: Int = i
-            var labels: Array<String?>? =
-                if (i == 2)
-                    arrayOf<String?>(
-                        getString(R.string.volume_system),
-                        getString(R.string.volume_light),
-                        getString(R.string.volume_dark),
-                    )
-                else
-                    arrayOf<String?>(
-                        getString(if (i == 1) R.string.mode_native_auto else R.string.mode_auto),
-                        getString(R.string.mode_black),
-                        getString(R.string.mode_white),
-                        getString(R.string.mode_off),
-                    )
-            if (i == 0) {
-                labels = labels!!.copyOf(5)
-                labels[ColorPolicy.LOCAL] = getString(R.string.mode_local)
+        if (prefs.contains("recents_portrait")) prefs.edit().remove("recents_portrait").apply()
+        scrollPositions = state?.getIntArray(SCROLL_POSITIONS)?.takeIf { it.size == pages.size } ?: scrollPositions
+        gridSave = GridSaveUi(this, root)
+        bindSwitch(root, R.id.master, "enabled", updateFocus = true)
+
+        val navigation = requireViewById<BottomNavigationView>(R.id.navigation)
+        navigation.setOnItemSelectedListener { item ->
+            val tab = Tab.entries.firstOrNull { it.item == item.itemId } ?: return@setOnItemSelectedListener false
+            showPage(tab)
+            true
+        }
+        val selected = Tab.entries[prefs.getInt("selected_tab", 0).coerceIn(Tab.entries.indices)]
+        navigation.selectedItemId = selected.item
+        if (currentTab == null) showPage(selected)
+        contentResolver.registerContentObserver(ConfigProvider.STATUS_URI!!, false, reports)
+    }
+
+    private fun showPage(tab: Tab) {
+        if (currentTab == tab) return
+        currentTab?.let { pages[it.ordinal]?.visibility = View.GONE }
+        currentTab = tab
+        val view = pages[tab.ordinal] ?: requireViewById<ViewStub>(tab.stub).inflate().also { page ->
+            pages[tab.ordinal] = page
+            when (tab) {
+                Tab.HOME -> bindHome(page)
+                Tab.APPEARANCE -> bindAppearance(page)
+                Tab.STATUS -> bindStatus(page)
+                Tab.SETTINGS -> bindSettings(page)
             }
-            val fallback: Int = if (i == 0) ColorPolicy.LOCAL else 0
-            modes[i] = prefs!!.getInt(keys!![i], fallback)
-            if (modes[i] < 0 || modes[i] >= labels!!.size) modes[i] = 0
-            val selector = requireViewById<MaterialAutoCompleteTextView>(modeIds!![i])
-            selector.setAdapter<ArrayAdapter<String?>?>(
-                ArrayAdapter<String?>(this, android.R.layout.simple_list_item_1, labels!!),
-            )
-            selector.setText(labels!![modes[i]], false)
-            selector.setOnItemClickListener(
-                OnItemClickListener { p: AdapterView<*>?, v: View?, position: Int, id: Long ->
-                    modes[index] = position
-                    prefs!!.edit().putInt(keys!![index], position).apply()
-                    val preview = requireViewById<View>(R.id.appearance_preview)
-                    if (preview != null) preview.invalidate()
-                    notifyConfig()
-                },
-            )
+            val scroll = scrollPositions[tab.ordinal]
+            if (scroll != 0) page.doOnLayout { page.scrollTo(0, scroll) }
         }
-        for (i in switches!!.indices) {
-            val key: String? = switches!![i]
-            val control = requireViewById<MaterialSwitch>(switchIds!![i])
-            control.setChecked(
-                prefs!!.getBoolean(
-                    key,
-                    if (key == HomeUnlockMotion.KEY) HomeUnlockMotion.DEFAULT_ENABLED
-                    else (key != "preview") &&
-                        !key!!.startsWith("recents_") &&
-                        (key != "clock_date_left") &&
-                        (key != "diy_icon_grid") &&
-                        (key != "diy_avoid_widgets") &&
-                        (key != LauncherGraphicsTrim.KEY) &&
-                        (key != InteractionRefresh.KEY),
-                ),
-            )
-            control.setOnCheckedChangeListener(
-                OnCheckedChangeListener { button: CompoundButton?, checked: Boolean ->
-                    prefs!!.edit().putBoolean(key, checked).apply()
-                    notifyConfig()
-                },
-            )
-        }
-        requireViewById<View>(R.id.home_unlock_motion_card).visibility =
+        view.visibility = View.VISIBLE
+        if (prefs.getInt("selected_tab", 0) != tab.ordinal) prefs.edit().putInt("selected_tab", tab.ordinal).apply()
+        nextFocusStatus = null
+        if (resumed && tab == Tab.STATUS) refreshHostReports()
+        requestVisibleStatus()
+    }
+
+    private fun bindHome(page: View) {
+        val preview = page.requireViewById<HomeAppearancePreview>(R.id.appearance_preview)
+        preview.labelMode = bindMode(page, R.id.label_mode, "label", ColorPolicy.LOCAL,
+            R.string.mode_auto, R.string.mode_black, R.string.mode_white, R.string.mode_off, R.string.mode_local,
+        ) { preview.labelMode = it }
+        bindMode(page, R.id.drawer_mode, "drawer", 0,
+            R.string.mode_native_auto, R.string.mode_black, R.string.mode_white, R.string.mode_off)
+        bindSwitch(page, R.id.home_enabled, "home_enabled", updateFocus = true)
+        bindSwitch(page, R.id.folder_return, "folder_return")
+        bindSwitch(page, R.id.home_graphics_trim, LauncherGraphicsTrim.KEY, default = false)
+        bindSwitch(page, R.id.home_unlock_motion, HomeUnlockMotion.KEY, HomeUnlockMotion.DEFAULT_ENABLED)
+        bindSwitch(page, R.id.icon_overlap_fix, "icon_overlap_fix")
+        bindSwitch(page, R.id.diy_icon_grid, "diy_icon_grid", default = false)
+        bindSwitch(page, R.id.diy_avoid_widgets, "diy_avoid_widgets", default = false)
+        bindSwitch(page, R.id.recents_live_tile, "recents_live_tile", default = false, updateFocus = true)
+        bindSwitch(page, R.id.hide_circle_search, "hide_circle_search")
+        bindSwitch(page, R.id.recents_hide_bar, "recents_hide_bar", default = false)
+        bindSwitch(page, R.id.pages, "pages")
+        page.requireViewById<View>(R.id.home_unlock_motion_card).visibility =
             if (HomeUnlockMotion.supportsDevice()) View.VISIBLE else View.GONE
-        if (StockLauncherActivityRetention.supportsDevice()) {
-            requireViewById<View>(R.id.home_retention_card).visibility = View.VISIBLE
-            val keepLabel = requireViewById<TextView>(R.id.snapshot_keep_label)
-            requireViewById<com.google.android.material.slider.Slider>(R.id.snapshot_keep).apply {
-                value = prefs!!.getInt(StockSnapshotCacheTrim.KEY, StockSnapshotCacheTrim.AOSP)
+        if (retentionSupported) {
+            page.requireViewById<View>(R.id.home_retention_card).visibility = View.VISIBLE
+            bindSwitch(page, R.id.home_retention, StockLauncherActivityRetention.HOME_KEY, false, true)
+            bindSwitch(page, R.id.recents_retention, StockLauncherActivityRetention.RECENTS_KEY, false, true)
+            val keepLabel = page.requireViewById<TextView>(R.id.snapshot_keep_label)
+            page.requireViewById<Slider>(R.id.snapshot_keep).apply {
+                value = prefs.getInt(StockSnapshotCacheTrim.KEY, StockSnapshotCacheTrim.AOSP)
                     .coerceIn(StockSnapshotCacheTrim.MIN, StockSnapshotCacheTrim.MAX).toFloat()
                 keepLabel.text = getString(R.string.snapshot_keep, value.toInt())
                 addOnChangeListener { _, newValue, fromUser ->
-                    keepLabel.text = getString(R.string.snapshot_keep, newValue.toInt())
+                    val keep = newValue.toInt()
+                    keepLabel.text = getString(R.string.snapshot_keep, keep)
                     if (fromUser) {
-                        prefs!!.edit().putInt(StockSnapshotCacheTrim.KEY, newValue.toInt()).apply()
-                        notifyConfig()
+                        prefs.edit().putInt(StockSnapshotCacheTrim.KEY, keep).apply()
+                        notifyConfig(updateFocus = true)
                     }
                 }
             }
-            for ((id, key) in listOf(
-                R.id.home_retention to StockLauncherActivityRetention.HOME_KEY,
-                R.id.recents_retention to StockLauncherActivityRetention.RECENTS_KEY,
-            )) {
-                requireViewById<MaterialSwitch>(id).apply {
-                    isChecked = prefs!!.getBoolean(key, false)
-                    setOnCheckedChangeListener { _, checked ->
-                        prefs!!.edit().putBoolean(key, checked).apply()
-                        notifyConfig()
-                    }
-                }
-            }
+            homeStatus = page.requireViewById(R.id.home_retention_status)
         }
-        requireViewById<View>(R.id.interaction_refresh).visibility =
-            if (InteractionRefresh.supported()) View.VISIBLE else View.GONE
-        requireViewById<View>(R.id.interaction_refresh_hint).visibility =
-            if (InteractionRefresh.supported()) View.VISIBLE else View.GONE
-        val focusMode = requireViewById<MaterialAutoCompleteTextView>(R.id.recents_focus_mode)
-        val focusChoices =
-            arrayOf<String?>(
-                getString(R.string.focus_native),
-                getString(R.string.focus_notify),
-                getString(R.string.focus_preserve),
-            )
-        val focusAdapter =
-            ArrayAdapter<String?>(this, android.R.layout.simple_list_item_1, focusChoices)
-        focusMode.setAdapter<ArrayAdapter<String?>?>(focusAdapter)
-        focusMode.setText(
-            focusChoices[RecentsFocusPolicy.mode(prefs!!.getInt("recents_focus_mode", 0))],
-            false,
-        )
-        focusMode.setOnItemClickListener(
-            OnItemClickListener { parent: AdapterView<*>?, view: View?, position: Int, id: Long ->
-                val selected = parent!!.getItemAtPosition(position)
-                for (choice in focusChoices.indices) {
-                    if (focusChoices[choice] == selected) {
-                        prefs!!.edit().putInt("recents_focus_mode", choice).apply()
-                        notifyConfig()
-                        break
-                    }
-                }
-            },
-        )
-        focusMode.setOnClickListener(
-            android.view.View.OnClickListener { v: View? ->
-                focusAdapter
-                    .getFilter()
-                    .filter(null, FilterListener { count: Int -> focusMode.showDropDown() })
-            },
-        )
-        requireViewById<View>(R.id.focus_activate)
-            .setOnClickListener(android.view.View.OnClickListener { v: View? -> applyFocus() })
-        val infoViews =
-            intArrayOf(
-                R.id.local_note_button,
-                R.id.diy_note_button,
-                R.id.recents_bar_info,
-                R.id.recents_live_info,
-                R.id.clock_date_info,
-                R.id.preview_info,
-            )
-        val infoTitles =
-            intArrayOf(
-                R.string.home_labels,
-                R.string.diy_icon_grid,
-                R.string.recents_hide_bar,
-                R.string.recents_live_tile,
-                R.string.clock_date_left,
-                R.string.live_preview,
-            )
-        val infoMessages =
-            intArrayOf(
-                R.string.local_labels_note,
-                R.string.diy_icon_grid_note,
-                R.string.recents_hide_bar_note,
-                R.string.recents_live_tile_note,
-                R.string.clock_date_left_note,
-                R.string.preview_note,
-            )
-        for (i in infoViews.indices) {
-            val title: Int = infoTitles[i]
-            val message: Int = infoMessages[i]
-            requireViewById<View>(infoViews[i])
-                .setOnClickListener(
-                    android.view.View.OnClickListener { v: View? ->
-                        MaterialAlertDialogBuilder(this)
-                            .setTitle(title)
-                            .setMessage(message)
-                            .setPositiveButton(R.string.close, null)
-                            .show()
-                    },
-                )
+        bindFocusSelector(page)
+        activateFocus = page.requireViewById<View>(R.id.focus_activate).apply { setOnClickListener { applyFocus() } }
+        page.requireViewById<View>(R.id.layout_diagnostics).setOnClickListener {
+            startActivity(Intent(this, HomeLayoutActivity::class.java))
         }
+        bindInfo(page, R.id.local_note_button, R.string.home_labels, R.string.local_labels_note)
+        bindInfo(page, R.id.diy_note_button, R.string.diy_icon_grid, R.string.diy_icon_grid_note)
+        bindInfo(page, R.id.recents_bar_info, R.string.recents_hide_bar, R.string.recents_hide_bar_note)
+        bindInfo(page, R.id.recents_live_info, R.string.recents_live_tile, R.string.recents_live_tile_note)
+        gridSave.bind(page.requireViewById(R.id.save_grid_positions))
+        renderFocus(focusSettings())
+    }
 
-        requireViewById<View>(R.id.quick_panel_settings)
-            .setOnClickListener(
-                android.view.View.OnClickListener { v: View? ->
-                    startActivity(Intent(this, QuickPanelActivity::class.java))
-                },
-            )
-        requireViewById<View>(R.id.glass_settings).setOnClickListener {
+    private fun bindAppearance(page: View) {
+        page.requireViewById<View>(R.id.quick_panel_settings).setOnClickListener {
+            startActivity(Intent(this, QuickPanelActivity::class.java))
+        }
+        page.requireViewById<View>(R.id.glass_settings).setOnClickListener {
             val target = packageManager.getLaunchIntentForPackage("dev.ryuya.galaxyglass")
             if (target != null) startActivity(target)
             else android.widget.Toast.makeText(this, R.string.glass_moved, android.widget.Toast.LENGTH_LONG).show()
         }
-        val navigation = requireViewById<BottomNavigationView>(R.id.navigation)
-        val pageIds = intArrayOf(R.id.page_0, R.id.page_1, R.id.page_2, R.id.page_3)
-        val navigationIds =
-            intArrayOf(R.id.nav_home, R.id.nav_appearance, R.id.nav_status, R.id.nav_settings)
-        navigation.setOnItemSelectedListener(
-            OnItemSelectedListener { item: MenuItem? ->
-                for (i in pageIds.indices) {
-                    val selected: Boolean = item!!.getItemId() == navigationIds[i]
-                    requireViewById<View>(pageIds[i])
-                        .setVisibility(if (selected) View.VISIBLE else View.GONE)
-                    if (selected) prefs!!.edit().putInt("selected_tab", i).apply()
-                }
-                true
-            },
-        )
-        val selected = max(0, min(3, prefs!!.getInt("selected_tab", 0)))
-        navigation.setSelectedItemId(navigationIds[selected])
-        requireViewById<View>(R.id.restart_home)
-            .setOnClickListener(
-                android.view.View.OnClickListener { v: View? -> restartHome(v as MaterialButton) },
-            )
-        requireViewById<View>(R.id.reload_targets)
-            .setOnClickListener(
-                android.view.View.OnClickListener { v: View? ->
-                    MaterialAlertDialogBuilder(this)
-                        .setTitle(R.string.reload_title)
-                        .setItems(
-                            arrayOf<String?>(
-                                getString(R.string.reload_volume),
-                                getString(R.string.reload_preview),
-                            ),
-                            android.content.DialogInterface.OnClickListener { _, index ->
-                                if (index == 0) {
-                                    reloadSystemUiHooks()
-                                } else {
-                                    MaterialAlertDialogBuilder(this)
-                                        .setTitle(R.string.reload_preview)
-                                        .setMessage(R.string.reload_warning)
-                                        .setNegativeButton(android.R.string.cancel, null)
-                                        .setPositiveButton(android.R.string.ok) { _, _ -> restartPreview() }
-                                        .show()
-                                }
-                            },
-                        )
-                        .show()
-                },
-            )
-        requireViewById<View>(R.id.clear_guard)
-            .setOnClickListener(
-                android.view.View.OnClickListener { v: View? ->
-                    MaterialAlertDialogBuilder(this)
-                        .setTitle(R.string.clear_guard)
-                        .setMessage(R.string.clear_guard_note)
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .setPositiveButton(
-                            android.R.string.ok,
-                            android.content.DialogInterface.OnClickListener { _, w: Int ->
-                                resetProtection()
-                            },
-                        )
-                        .show()
-                },
-            )
-        requireViewById<View>(R.id.help)
-            .setOnClickListener(
-                android.view.View.OnClickListener { v: View? ->
-                    MaterialAlertDialogBuilder(this)
-                        .setTitle(R.string.help)
-                        .setMessage(R.string.help_text)
-                        .setPositiveButton(R.string.close, null)
-                        .show()
-                },
-            )
-        requireViewById<View>(R.id.language)
-            .setOnClickListener(android.view.View.OnClickListener { v: View? -> language() })
-        requireViewById<View>(R.id.licenses)
-            .setOnClickListener(
-                android.view.View.OnClickListener { v: View? ->
-                    startActivity(Intent(this, LicensesActivity::class.java))
-                },
-            )
-        getContentResolver().registerContentObserver(ConfigProvider.STATUS_URI!!, false, reports)
-        gridSave = GridSaveUi(this)
-        val uiPrefs = getSharedPreferences("app_ui", Context.MODE_PRIVATE)
-        requireViewById<View>(R.id.app_theme)
-            .setOnClickListener(
-                android.view.View.OnClickListener { v: View? ->
-                    val themeModes =
-                        intArrayOf(
-                            AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM,
-                            AppCompatDelegate.MODE_NIGHT_NO,
-                            AppCompatDelegate.MODE_NIGHT_YES,
-                        )
-                    val current =
-                        uiPrefs.getInt("night", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
-                    val chosen: Int =
-                        if (current == themeModes[1]) 1 else if (current == themeModes[2]) 2 else 0
-                    MaterialAlertDialogBuilder(this)
-                        .setTitle(R.string.app_theme)
-                        .setSingleChoiceItems(
-                            arrayOf<String?>(
-                                getString(R.string.volume_system),
-                                getString(R.string.volume_light),
-                                getString(R.string.volume_dark),
-                            ),
-                            chosen,
-                            android.content.DialogInterface.OnClickListener {
-                                d: DialogInterface?,
-                                w: Int ->
-                                uiPrefs.edit().putInt("night", themeModes[w]).apply()
-                                d!!.dismiss()
-                                AppCompatDelegate.setDefaultNightMode(themeModes[w])
-                            },
-                        )
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .show()
-                },
-            )
-        val dynamic = requireViewById<MaterialSwitch>(R.id.dynamic_ui)
-        dynamic.setChecked(uiPrefs.getBoolean("dynamic", false))
-        dynamic.setOnCheckedChangeListener(
-            OnCheckedChangeListener { b: CompoundButton?, on: Boolean ->
-                uiPrefs.edit().putBoolean("dynamic", on).apply()
-                recreate()
-            },
-        )
-        val cards = requireViewById<LinearLayout>(R.id.status_cards)
-        statusCards = arrayOfNulls<HookStatusCard>(9)
-        val titles =
-            intArrayOf(
-                R.string.scope_home,
-                R.string.volume_theme,
-                R.string.scope_preview,
-                R.string.recents_hide_bar,
-                R.string.mode_local,
-                R.string.clock_date_left,
-                R.string.diy_icon_grid,
-                R.string.recents_live_tile,
-                R.string.recents_focus_mode,
-            )
-        for (i in statusCards!!.indices) {
-            statusCards!![i] = HookStatusCard(this, titles[i])
-            cards.addView(statusCards!![i])
-        }
-        showStatus()
-        if (!MainActivity.rootRequested) {
-            MainActivity.rootRequested = true
-            requestRoot()
-        } else (requireViewById<View>(R.id.root_status) as TextView).setText(R.string.restart_note)
+        bindMode(page, R.id.volume_mode, "volume", 0, R.string.volume_system, R.string.volume_light, R.string.volume_dark)
+        bindSwitch(page, R.id.systemui_enabled, "systemui_enabled")
+        bindSwitch(page, R.id.interaction_refresh, InteractionRefresh.KEY, default = false)
+        val interactionVisibility = if (InteractionRefresh.supported()) View.VISIBLE else View.GONE
+        page.requireViewById<View>(R.id.interaction_refresh).visibility = interactionVisibility
+        page.requireViewById<View>(R.id.interaction_refresh_hint).visibility = interactionVisibility
+        bindSwitch(page, R.id.clock_date_left, "clock_date_left", default = false)
+        bindSwitch(page, R.id.preview_enabled, "preview_enabled")
+        bindSwitch(page, R.id.preview, "preview", default = false)
+        bindInfo(page, R.id.clock_date_info, R.string.clock_date_left, R.string.clock_date_left_note)
+        bindInfo(page, R.id.preview_info, R.string.live_preview, R.string.preview_note)
     }
 
-    private fun notifyConfig() {
-        getContentResolver().notifyChange(ConfigProvider.URI!!, null)
-        applyFocus()
-        showStatus()
+    private fun bindStatus(page: View) {
+        statusUi = MainStatusUi(this, page.requireViewById<LinearLayout>(R.id.status_cards), prefs)
+        val rootStatus = page.requireViewById<TextView>(R.id.root_status)
+        if (!rootRequested) {
+            rootRequested = true
+            requestRoot(rootStatus)
+        } else {
+            rootStatus.setText(R.string.restart_note)
+        }
+    }
+
+    private fun bindSettings(page: View) {
+        page.requireViewById<MaterialButton>(R.id.restart_home).apply {
+            setOnClickListener { restartHome(this) }
+        }
+        page.requireViewById<View>(R.id.reload_targets).setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.reload_title)
+                .setItems(arrayOf(getString(R.string.reload_volume), getString(R.string.reload_preview))) { _, index ->
+                    if (index == 0) reloadSystemUiHooks()
+                    else MaterialAlertDialogBuilder(this)
+                        .setTitle(R.string.reload_preview)
+                        .setMessage(R.string.reload_warning)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(android.R.string.ok) { _, _ -> restartPreview() }
+                        .show()
+                }.show()
+        }
+        page.requireViewById<View>(R.id.clear_guard).setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.clear_guard)
+                .setMessage(R.string.clear_guard_note)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok) { _, _ -> resetProtection() }
+                .show()
+        }
+        bindInfo(page, R.id.help, R.string.help, R.string.help_text)
+        page.requireViewById<View>(R.id.language).setOnClickListener { language() }
+        page.requireViewById<View>(R.id.licenses).setOnClickListener {
+            startActivity(Intent(this, LicensesActivity::class.java))
+        }
+        val uiPrefs = getSharedPreferences("app_ui", Context.MODE_PRIVATE)
+        page.requireViewById<View>(R.id.app_theme).setOnClickListener {
+            val modes = intArrayOf(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM, AppCompatDelegate.MODE_NIGHT_NO,
+                AppCompatDelegate.MODE_NIGHT_YES)
+            val selected = modes.indexOf(uiPrefs.getInt("night", modes[0])).coerceAtLeast(0)
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.app_theme)
+                .setSingleChoiceItems(
+                    arrayOf(getString(R.string.volume_system), getString(R.string.volume_light), getString(R.string.volume_dark)),
+                    selected,
+                ) { dialog, picked ->
+                    uiPrefs.edit().putInt("night", modes[picked]).apply()
+                    dialog.dismiss()
+                    AppCompatDelegate.setDefaultNightMode(modes[picked])
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+        page.requireViewById<MaterialSwitch>(R.id.dynamic_ui).apply {
+            isChecked = uiPrefs.getBoolean("dynamic", false)
+            setOnCheckedChangeListener { _, on ->
+                uiPrefs.edit().putBoolean("dynamic", on).apply()
+                recreate()
+            }
+        }
+    }
+
+    private fun bindSwitch(view: View, id: Int, key: String, default: Boolean = true, updateFocus: Boolean = false) {
+        view.requireViewById<MaterialSwitch>(id).apply {
+            isChecked = prefs.getBoolean(key, default)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(key, checked).apply()
+                if (key == "enabled" || key == "home_enabled" || key == "diy_icon_grid") gridSave.availability()
+                notifyConfig(updateFocus)
+            }
+        }
+    }
+
+    private fun bindMode(view: View, id: Int, key: String, fallback: Int, vararg labels: Int,
+                         changed: (Int) -> Unit = {}): Int {
+        val values = labels.map(::getString)
+        val mode = prefs.getInt(key, fallback).takeIf { it in values.indices } ?: 0
+        view.requireViewById<MaterialAutoCompleteTextView>(id).apply {
+            setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_list_item_1, values))
+            setText(values[mode], false)
+            setOnItemClickListener { parent, _, position, _ ->
+                val selected = values.indexOf(parent.getItemAtPosition(position))
+                if (selected >= 0 && prefs.getInt(key, fallback) != selected) {
+                    prefs.edit().putInt(key, selected).apply()
+                    changed(selected)
+                    notifyConfig()
+                }
+            }
+        }
+        return mode
+    }
+
+    private fun bindFocusSelector(page: View) {
+        val choices = listOf(getString(R.string.focus_native), getString(R.string.focus_notify), getString(R.string.focus_preserve))
+        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, choices)
+        page.requireViewById<MaterialAutoCompleteTextView>(R.id.recents_focus_mode).apply {
+            setAdapter(adapter)
+            setText(choices[RecentsFocusPolicy.mode(prefs.getInt("recents_focus_mode", 0))], false)
+            setOnItemClickListener { parent, _, position, _ ->
+                val selected = choices.indexOf(parent.getItemAtPosition(position))
+                if (selected >= 0) {
+                    prefs.edit().putInt("recents_focus_mode", selected).apply()
+                    notifyConfig(updateFocus = true)
+                }
+            }
+            setOnClickListener { adapter.filter.filter(null) { showDropDown() } }
+        }
+    }
+
+    private fun bindInfo(view: View, id: Int, title: Int, message: Int) {
+        view.requireViewById<View>(id).setOnClickListener {
+            MaterialAlertDialogBuilder(this).setTitle(title).setMessage(message)
+                .setPositiveButton(R.string.close, null).show()
+        }
+    }
+
+    private fun notifyConfig(updateFocus: Boolean = false) {
+        configAffectsFocus = configAffectsFocus || updateFocus
+        if (!configQueued) {
+            configQueued = true
+            root.postOnAnimation(dispatchConfig)
+        }
     }
 
     private fun applyFocus() {
-        commands!!.submit(
-            Runnable {
-                try {
-                    val reply =
-                        getContentResolver().call(ConfigProvider.URI!!, "focus_apply", null, null)
-                    Log.i(
-                        "OneUIHomeTweaks",
-                        "RECENTS_FOCUS_UI_RESULT " +
-                            (if (reply == null) "missing" else reply.getString("state")),
-                    )
-                } catch (error: RuntimeException) {
-                    Log.w("OneUIHomeTweaks", "Focus backend unavailable", error)
-                }
-                runOnUiThread(Runnable { this.showStatus() })
-            },
-        )
-    }
-
-    private fun showFocusStatus() {
-        val request: Long = ++focusStatusRequest
-        val homeEnabled = prefs!!.getBoolean("enabled", true) && prefs!!.getBoolean("home_enabled", true)
-        val retentionSupported = StockLauncherActivityRetention.supportsDevice() && homeEnabled
-        val homeKey = StockLauncherActivityRetention.HOME_KEY
-        val recentsKey = StockLauncherActivityRetention.RECENTS_KEY
-        val keepHome = retentionSupported && prefs!!.getBoolean(homeKey, false)
-        val keepRecents = retentionSupported && prefs!!.getBoolean(recentsKey, false)
-        val keepScreen = keepHome || keepRecents
-        val homeStatus = requireViewById<TextView>(R.id.home_retention_status)
-        homeStatus.visibility = if (keepScreen) View.VISIBLE else View.GONE
-        if (keepScreen) homeStatus.setText(R.string.status_unconfirmed)
-        val on: Boolean =
-            homeEnabled &&
-                prefs!!.getBoolean("recents_live_tile", false) &&
-                RecentsFocusPolicy.mode(prefs!!.getInt("recents_focus_mode", 0)) != 0
-        requireViewById<View>(R.id.focus_activate).setEnabled(on)
-        statusCards!![8]!!.update(
-            if (on) R.string.status_unconfirmed else R.string.status_off,
-            if (on) "" else "OFF",
-            on,
-            if (on) getString(R.string.recents_focus_note) else "",
-        )
-        if (!on && !keepScreen) return
-        commands!!.submit(
-            Runnable {
-                var reply: Bundle? = null
-                try {
-                    reply =
-                        getContentResolver().call(ConfigProvider.URI!!, "focus_status", null, null)
-                } catch (ignored: RuntimeException) {}
-                val state: String? =
-                    if (reply == null) "backend-missing" else reply.getString("state", "error")
-                runOnUiThread(
-                    Runnable {
-                        if (isDestroyed() || request != focusStatusRequest) return@Runnable
-                        if (keepScreen) {
-                            homeStatus.setText(
-                                when {
-                                    reply?.containsKey(homeKey) != true || !reply.containsKey(recentsKey) ->
-                                        R.string.home_retention_backend_missing
-                                    reply.getBoolean(homeKey) == keepHome && reply.getBoolean(recentsKey) == keepRecents ->
-                                        R.string.status_ready
-                                    else -> R.string.status_unconfirmed
-                                },
-                            )
-                        }
-                        if (!on) return@Runnable
-                        val label: Int =
-                            when (state) {
-                                "ready" -> R.string.status_ready
-                                "state-dispatched" -> R.string.focus_dispatched
-                                "disarmed" -> R.string.focus_disarmed
-                                "backend-missing" -> R.string.focus_backend_missing
-                                else -> R.string.status_error
-                            }
-                        val visual: String? =
-                            when (state) {
-                                "ready",
-                                "state-dispatched" -> "ACTIVE"
-                                "disarmed" -> "OFF"
-                                "backend-missing" -> "UNSUPPORTED"
-                                else -> "ERROR"
-                            }
-                        statusCards!![8]!!.update(
-                            label,
-                            visual!!,
-                            true,
-                            getString(R.string.recents_focus_note),
-                        )
-                    },
-                )
-            },
-        )
-    }
-
-    private fun showStatus() {
-        if (isDestroyed() || statusCards == null) return
-        showFocusStatus()
-        if (gridSave != null) gridSave!!.availability()
-        val report = getSharedPreferences("host_status", Context.MODE_PRIVATE)
-        val dateOn: Boolean =
-            prefs!!.getBoolean("enabled", true) &&
-                prefs!!.getBoolean("systemui_enabled", true) &&
-                prefs!!.getBoolean("clock_date_left", false)
-        val dateKey: String = "com.android.systemui.clock_date"
-        var dateState: String? = if (dateOn) report.getString(dateKey + ".state", "") else "OFF"
-        val dateReported = report.getLong(dateKey + ".elapsed", 0)
-        val boot =
-            Global.getInt(
-                getContentResolver(),
-                Global.BOOT_COUNT,
-                -1,
-            )
-        if (
-            dateOn &&
-                !StatusFreshness.usable(
-                    dateState,
-                    report.getInt(dateKey + ".boot", -1),
-                    boot,
-                    dateReported,
-                    SystemClock.elapsedRealtime(),
-                    statusRequest,
-                )
-        )
-            dateState = ""
-        var dateLabel: Int =
-            if (!dateOn) R.string.status_off
-            else
-                when (dateState) {
-                    "ACTIVE" -> R.string.status_active
-                    "OFF" -> R.string.status_unused
-                    "UNSUPPORTED" -> R.string.status_unsupported
-                    "ERROR" -> R.string.status_error
-                    else -> R.string.status_unconfirmed
-                }
-        // A host-wide crash guard/compatibility gate also prevents this feature from loading.
-        if (dateOn && dateState!!.isEmpty()) {
-            val hostState = report.getString("com.android.systemui.state", "")
-            if (
-                ("CRASH_GUARD" == hostState || "UNSUPPORTED" == hostState) &&
-                    StatusFreshness.usable(
-                        hostState,
-                        report.getInt("com.android.systemui.boot", -1),
-                        boot,
-                        report.getLong("com.android.systemui.elapsed", 0),
-                        SystemClock.elapsedRealtime(),
-                        statusRequest,
-                    )
-            ) {
-                dateState = hostState
-                dateLabel =
-                    if ("CRASH_GUARD" == hostState) R.string.status_guard
-                    else R.string.status_unsupported
+        focusApplyPending = true
+        if (focusApplyRunning || isDestroyed) return
+        focusApplyPending = false
+        focusApplyRunning = true
+        commands.execute {
+            sendFocusSettings()
+            main.post {
+                focusApplyRunning = false
+                focusStatus = null
+                requestVisibleStatus()
+                if (focusApplyPending) applyFocus()
             }
         }
-        statusCards!![5]!!.update(
-            dateLabel,
-            dateState!!,
-            dateOn,
-            if (dateOn && !dateState!!.isEmpty()) report.getString(dateKey + ".detail", "")!!
-            else "",
-        )
-        for (i in ConfigProvider.HOSTS!!.indices) {
-            val host: String? = ConfigProvider.HOSTS[i]
-            val on: Boolean =
-                prefs!!.getBoolean("enabled", true) &&
-                    prefs!!.getBoolean(ConfigProvider.HOST_SWITCHES!![i], true)
-            var state = report.getString(host + ".state", "")
-            val reported = report.getLong(host + ".elapsed", 0)
-            // ACTIVE/OFF describe a live process and need a fresh response. Terminal diagnostics
-            // remain
-            // useful when that process deliberately installs no observers (especially CRASH_GUARD).
-            if (
-                !StatusFreshness.usable(
-                    state,
-                    report.getInt(host + ".boot", -1),
-                    boot,
-                    reported,
-                    SystemClock.elapsedRealtime(),
-                    statusRequest,
-                )
-            )
-                state = ""
-            val label: Int =
-                if (!on) R.string.status_off
-                else
-                    when (state) {
-                        "ACTIVE" -> R.string.status_active
-                        "OFF" -> R.string.status_unused
-                        "CRASH_GUARD" -> R.string.status_guard
-                        "UNSUPPORTED" -> R.string.status_unsupported
-                        "ERROR" -> R.string.status_error
-                        else -> R.string.status_unconfirmed
-                    }
-            statusCards!![ConfigProvider.HOST_STATUS_CARDS!![i]]!!.update(
-                label,
-                state!!,
-                on,
-                if (on && !state!!.isEmpty()) report.getString(host + ".detail", "")!! else "",
-            )
-            if (i == 0) {
-                val detail = report.getString(host + ".detail", "")
-                val gridOn: Boolean = on && prefs!!.getBoolean("diy_icon_grid", false)
-                var gridState: String? = if (gridOn) state else "OFF"
-                var gridLabel: Int = if (gridOn) label else R.string.status_off
-                if (gridOn && "ACTIVE" == state) {
-                    if (detail!!.contains("diyGrid=error:")) {
-                        gridState = "ERROR"
-                        gridLabel = R.string.status_error
-                    } else if (!detail!!.contains("diyGrid=active")) {
-                        gridState = ""
-                        gridLabel = R.string.status_unconfirmed
-                    }
-                }
-                statusCards!![6]!!.update(
-                    gridLabel,
-                    gridState!!,
-                    gridOn,
-                    if (gridOn && !gridState!!.isEmpty())
-                        detail!!.substring(max(0, detail!!.indexOf("diyGrid=")))
-                    else "",
-                )
-                val localOn: Boolean =
-                    on && prefs!!.getInt("label", ColorPolicy.LOCAL) == ColorPolicy.LOCAL
-                var localState: String? = if (!localOn) "OFF" else state
-                var localLabel: Int = if (!localOn) R.string.status_off else label
-                if (localOn && "ACTIVE" == state) {
-                    if (detail!!.contains("localLabels=error:")) {
-                        localState = "ERROR"
-                        localLabel = R.string.status_error
-                    } else if (detail!!.contains("localLabels=unavailable")) {
-                        localState = "UNSUPPORTED"
-                        localLabel = R.string.status_unsupported
-                    } else if (detail!!.contains("wallpaper=static")) {
-                        localState = "OFF"
-                        localLabel = R.string.status_unused
-                    } else if (detail!!.contains("localLabels=geometry-skipped")) {
-                        localState = "UNSUPPORTED"
-                        localLabel = R.string.status_unsupported
-                    } else if (!detail!!.contains("localLabels=active")) {
-                        localState = ""
-                        localLabel = R.string.status_unconfirmed
-                    }
-                }
-                statusCards!![4]!!.update(
-                    localLabel,
-                    localState!!,
-                    localOn,
-                    if (localOn && !localState!!.isEmpty())
-                        detail!!
-                            .substring(max(0, detail!!.indexOf("localLabels=")))
-                            .split(";".toRegex(), limit = 2)
-                            .toTypedArray()[0]
-                    else "",
-                )
-                if (statusCards!!.size > 7) {
-                    val liveOn: Boolean = on && prefs!!.getBoolean("recents_live_tile", false)
-                    var liveState: String? = state
-                    var liveLabel: Int = label
-                    val liveDetail: String? =
-                        if (detail!!.contains("liveRecents="))
-                            detail!!
-                                .substring(detail!!.indexOf("liveRecents="))
-                                .split(";".toRegex(), limit = 2)
-                                .toTypedArray()[0]
-                        else ""
-                    if (!liveOn) {
-                        liveState = "OFF"
-                        liveLabel = R.string.status_off
-                    } else if ("ACTIVE" == state) {
-                        if (liveDetail!!.contains("unavailable")) {
-                            liveState = "UNSUPPORTED"
-                            liveLabel = R.string.status_unsupported
-                        } else if (liveDetail!!.contains("error:")) {
-                            liveState = "ERROR"
-                            liveLabel = R.string.status_error
-                        } else if (liveDetail!!.endsWith("=held"))
-                            liveLabel = R.string.status_active
-                        else if (
-                            liveDetail!!.endsWith("=ready") || liveDetail!!.endsWith("=gesture")
-                        )
-                            liveLabel = R.string.status_ready
-                        else {
-                            liveState = ""
-                            liveLabel = R.string.status_unconfirmed
-                        }
-                    }
-                    statusCards!![7]!!.update(
-                        liveLabel,
-                        liveState!!,
-                        liveOn,
-                        if (liveOn) liveDetail!! else "",
-                    )
-                }
-                val barOn: Boolean = on && prefs!!.getBoolean("recents_hide_bar", false)
-                var barState: String? = state
-                var barLabel: Int = label
-                if (!barOn) {
-                    barState = "OFF"
-                    barLabel = R.string.status_off
-                } else if ("ACTIVE" == state) {
-                    if (detail!!.contains("recentsBar=unavailable")) {
-                        barState = "UNSUPPORTED"
-                        barLabel = R.string.status_unsupported
-                    } else if (detail!!.contains("recentsBar=error:")) {
-                        barState = "ERROR"
-                        barLabel = R.string.status_error
-                    } else if (
-                        detail!!.contains("recentsBar=buttons-skipped") ||
-                            detail!!.contains("recentsBar=system")
-                    ) {
-                        barState = "OFF"
-                        barLabel = R.string.status_unused
-                    } else if (
-                        !detail!!.contains("recentsBar=ready") &&
-                            !detail!!.contains("recentsBar=hidden")
-                    ) {
-                        barState = ""
-                        barLabel = R.string.status_unconfirmed
-                    }
-                }
-                statusCards!![3]!!.update(
-                    barLabel,
-                    barState!!,
-                    barOn,
-                    if (barOn && !barState!!.isEmpty())
-                        if (detail!!.contains("recentsBar=buttons-skipped"))
-                            getString(R.string.recents_bar_buttons)
-                        else if (detail!!.contains("recentsBar=system"))
-                            getString(R.string.recents_bar_system)
-                        else detail!!.substring(max(0, detail!!.indexOf("recentsBar=")))
-                    else "",
-                )
+    }
+
+    private fun sendFocusSettings() {
+        try {
+            val reply = contentResolver.call(ConfigProvider.URI!!, "focus_apply", null, null)
+            Log.i("OneUIHomeTweaks", "RECENTS_FOCUS_UI_RESULT " + (reply?.getString("state") ?: "missing"))
+        } catch (error: RuntimeException) {
+            Log.w("OneUIHomeTweaks", "Focus backend unavailable", error)
+        }
+    }
+
+    private fun refreshHostReports() {
+        statusRequest = SystemClock.elapsedRealtime()
+        contentResolver.notifyChange(ConfigProvider.URI!!, null)
+    }
+
+    private fun requestVisibleStatus() {
+        if (!resumed || statusQueued || (currentTab != Tab.HOME && currentTab != Tab.STATUS)) return
+        statusQueued = true
+        root.postOnAnimation(refreshStatus)
+    }
+
+    private fun focusSettings(): FocusSettings {
+        val home = prefs.getBoolean("enabled", true) && prefs.getBoolean("home_enabled", true)
+        val activeFocus = home && prefs.getBoolean("recents_live_tile", false) &&
+            RecentsFocusPolicy.mode(prefs.getInt("recents_focus_mode", 0)) != 0
+        val canRetain = home && retentionSupported
+        return FocusSettings(activeFocus, canRetain && prefs.getBoolean(StockLauncherActivityRetention.HOME_KEY, false),
+            canRetain && prefs.getBoolean(StockLauncherActivityRetention.RECENTS_KEY, false))
+    }
+
+    private fun refreshVisibleStatus() {
+        if (currentTab == Tab.STATUS) statusUi?.refresh(statusRequest)
+        val settings = focusSettings()
+        renderFocus(settings)
+        nextFocusStatus = settings.takeIf {
+            (currentTab == Tab.HOME && it.retainsLauncher) || (currentTab == Tab.STATUS && it.focus)
+        }
+        readNextFocusStatus()
+    }
+
+    private fun readNextFocusStatus() {
+        if (!resumed || focusStatusRunning) return
+        val requested = nextFocusStatus ?: return
+        nextFocusStatus = null
+        focusStatusRunning = true
+        commands.execute {
+            val reply = try {
+                contentResolver.call(ConfigProvider.URI!!, "focus_status", null, null)
+            } catch (_: RuntimeException) {
+                null
             }
+            main.post {
+                focusStatusRunning = false
+                if (!resumed) return@post
+                focusStatus = FocusStatus(requested, reply)
+                renderFocus(focusSettings())
+                readNextFocusStatus()
+            }
+        }
+    }
+
+    private fun renderFocus(settings: FocusSettings) {
+        val result = focusStatus?.takeIf { it.settings == settings }
+        val reply = result?.reply
+        when (currentTab) {
+            Tab.HOME -> {
+                activateFocus?.isEnabled = settings.focus
+                homeStatus?.let { status ->
+                    val shown = settings.retainsLauncher
+                    val visibility = if (shown) View.VISIBLE else View.GONE
+                    if (status.visibility != visibility) status.visibility = visibility
+                    if (shown) {
+                        val homeKey = StockLauncherActivityRetention.HOME_KEY
+                        val recentsKey = StockLauncherActivityRetention.RECENTS_KEY
+                        val label = when {
+                            result == null -> R.string.status_unconfirmed
+                            reply == null || !reply.containsKey(homeKey) || !reply.containsKey(recentsKey) ->
+                                R.string.home_retention_backend_missing
+                            reply.getBoolean(homeKey) == settings.keepHome &&
+                                reply.getBoolean(recentsKey) == settings.keepRecents -> R.string.status_ready
+                            else -> R.string.status_unconfirmed
+                        }
+                        val text = getText(label)
+                        if (status.text != text) status.text = text
+                    }
+                }
+            }
+            Tab.STATUS -> statusUi?.updateFocus(settings.focus, result?.let {
+                it.reply?.getString("state", "error") ?: "backend-missing"
+            })
+            else -> Unit
         }
     }
 
@@ -833,8 +485,8 @@ class MainActivity : AppCompatActivity() {
             .setSingleChoiceItems(
                 names,
                 selected,
-                android.content.DialogInterface.OnClickListener { d: DialogInterface?, index: Int ->
-                    prefs!!.edit().putString("language", tags[index]).apply()
+                android.content.DialogInterface.OnClickListener { d: android.content.DialogInterface?, index: Int ->
+                    prefs.edit().putString("language", tags[index]).apply()
                     d!!.dismiss()
                     AppCompatDelegate.setApplicationLocales(
                         LocaleListCompat.forLanguageTags(tags[index]),
@@ -846,29 +498,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun snack(message: Int) {
-        if (!isDestroyed()) Snackbar.make(root!!, message, Snackbar.LENGTH_LONG).show()
+        if (!isDestroyed()) Snackbar.make(root, message, Snackbar.LENGTH_LONG).show()
     }
 
-    private fun requestRoot() {
-        commands!!.execute(
-            Runnable {
-                val result = MainActivity.command("id", 30, true)
-                runOnUiThread(
-                    Runnable {
-                        if (!isDestroyed())
-                            (requireViewById<View>(R.id.root_status) as TextView).setText(
-                                if (result) R.string.root_granted else R.string.root_missing,
-                            )
-                    },
-                )
-            },
-        )
+    private fun requestRoot(status: TextView) {
+        commands.execute {
+            val granted = command("id", 30, true)
+            main.post {
+                if (!isDestroyed) status.setText(if (granted) R.string.root_granted else R.string.root_missing)
+            }
+        }
     }
 
     private fun restartHome(button: MaterialButton) {
         button.setEnabled(false)
         button.setText(R.string.restart_busy)
-        commands!!.execute(
+        commands.execute(
             Runnable {
                 val success =
                     MainActivity.command(
@@ -908,7 +553,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun restartPreview() {
         val cmd = "am force-stop --user 0 com.samsung.android.app.dressroom"
-        commands!!.execute(
+        commands.execute(
             Runnable {
                 val success = MainActivity.command(cmd, 20, false)
                 runOnUiThread(
@@ -934,7 +579,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        commands!!.execute(
+        commands.execute(
             Runnable {
                 val success = MainActivity.command(cmd.toString(), 20, false)
                 runOnUiThread(
@@ -944,7 +589,7 @@ class MainActivity : AppCompatActivity() {
                                 .edit()
                                 .clear()
                                 .apply()
-                            showStatus()
+                            requestVisibleStatus()
                         }
                         snack(
                             if (success) R.string.guard_reset_done else R.string.guard_reset_failed,
@@ -957,21 +602,50 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (prefs != null) {
-            statusRequest = SystemClock.elapsedRealtime()
-            getContentResolver().notifyChange(ConfigProvider.URI!!, null)
-            showStatus()
+        resumed = true
+        if (currentTab == Tab.STATUS) refreshHostReports()
+        requestVisibleStatus()
+    }
+
+    override fun onPause() {
+        resumed = false
+        nextFocusStatus = null
+        root.removeCallbacks(refreshStatus)
+        statusQueued = false
+        flushConfig()
+        super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        pages.forEachIndexed { index, page ->
+            if (page != null) scrollPositions[index] = page.scrollY
         }
+        outState.putIntArray(SCROLL_POSITIONS, scrollPositions)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun flushConfig() {
+        if (!configQueued) return
+        root.removeCallbacks(dispatchConfig)
+        dispatchConfig.run()
     }
 
     override fun onDestroy() {
-        if (gridSave != null) gridSave!!.destroy()
-        getContentResolver().unregisterContentObserver(reports)
-        commands!!.shutdown()
+        resumed = false
+        flushConfig()
+        root.removeCallbacks(refreshStatus)
+        gridSave.destroy()
+        contentResolver.unregisterContentObserver(reports)
+        if (focusApplyPending) {
+            focusApplyPending = false
+            commands.execute(::sendFocusSettings)
+        }
+        commands.shutdown()
         super.onDestroy()
     }
 
     companion object {
+        private const val SCROLL_POSITIONS = "tab_scroll_positions"
         private var rootRequested: Boolean = false
 
         @JvmStatic

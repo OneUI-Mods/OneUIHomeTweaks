@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.view.Gravity
 import android.view.View
-import android.view.View.OnClickListener
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
@@ -13,13 +12,16 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.Chip
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import kotlin.math.round
 
 /* Accessible state shape, icon and badge; never relies on color alone. */
-class HookStatusCard(context: Context?, title: Int) : MaterialCardView(context) {
+class HookStatusCard(context: Context, title: Int) : MaterialCardView(context) {
     private val detail: TextView
     private val badge: Chip
     private val icon: ImageView
+    private var currentLabel = 0
+    private var currentState: String? = null
+    private var currentEnabled = false
+    private var currentInfo = ""
 
     init {
         setRadius(dp(28).toFloat())
@@ -63,6 +65,15 @@ class HookStatusCard(context: Context?, title: Int) : MaterialCardView(context) 
         )
         detail.setTextIsSelectable(true)
         box.addView(detail)
+        setOnClickListener {
+            if (currentInfo.isNotEmpty()) {
+                MaterialAlertDialogBuilder(context)
+                    .setTitle(R.string.status_details)
+                    .setMessage(currentInfo)
+                    .setPositiveButton(R.string.close, null)
+                    .show()
+            }
+        }
     }
 
     private fun dp(n: Int): Int {
@@ -70,47 +81,54 @@ class HookStatusCard(context: Context?, title: Int) : MaterialCardView(context) 
     }
 
     fun update(label: Int, state: String, on: Boolean, info: String) {
-        var image = R.drawable.status_wait
-        var color =
-            MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant)
-        var background =
-            MaterialColors.getColor(
-                this,
-                com.google.android.material.R.attr.colorSurfaceContainerHighest,
-            )
-        if (!on || "OFF" == state) image = R.drawable.status_off
-        else if ("ACTIVE" == state) {
-            image = R.drawable.status_ok
-            color =
+        if (currentLabel == label && currentState == state && currentEnabled == on && currentInfo == info) return
+        if (currentState != state || currentEnabled != on) {
+            var image = R.drawable.status_wait
+            var color =
+                MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant)
+            var background =
                 MaterialColors.getColor(
                     this,
-                    com.google.android.material.R.attr.colorOnPrimaryContainer,
+                    com.google.android.material.R.attr.colorSurfaceContainerHighest,
                 )
-            background =
-                MaterialColors.getColor(
-                    this,
-                    com.google.android.material.R.attr.colorPrimaryContainer,
-                )
-        } else if ("CRASH_GUARD" == state || "ERROR" == state || "UNSUPPORTED" == state) {
-            image =
-                if ("CRASH_GUARD" == state) R.drawable.status_shield else R.drawable.status_error
-            color =
-                MaterialColors.getColor(
-                    this,
-                    com.google.android.material.R.attr.colorOnErrorContainer,
-                )
-            background =
-                MaterialColors.getColor(
-                    this,
-                    com.google.android.material.R.attr.colorErrorContainer,
-                )
+            if (!on || "OFF" == state) image = R.drawable.status_off
+            else if ("ACTIVE" == state) {
+                image = R.drawable.status_ok
+                color =
+                    MaterialColors.getColor(
+                        this,
+                        com.google.android.material.R.attr.colorOnPrimaryContainer,
+                    )
+                background =
+                    MaterialColors.getColor(
+                        this,
+                        com.google.android.material.R.attr.colorPrimaryContainer,
+                    )
+            } else if ("CRASH_GUARD" == state || "ERROR" == state || "UNSUPPORTED" == state) {
+                image =
+                    if ("CRASH_GUARD" == state) R.drawable.status_shield else R.drawable.status_error
+                color =
+                    MaterialColors.getColor(
+                        this,
+                        com.google.android.material.R.attr.colorOnErrorContainer,
+                    )
+                background =
+                    MaterialColors.getColor(
+                        this,
+                        com.google.android.material.R.attr.colorErrorContainer,
+                    )
+            }
+            icon.setImageResource(image)
+            icon.setImageTintList(ColorStateList.valueOf(color))
+            badge.setTextColor(color)
+            badge.setChipBackgroundColor(ColorStateList.valueOf(background))
         }
-        icon.setImageResource(image)
-        icon.setImageTintList(ColorStateList.valueOf(color))
-        icon.setContentDescription(getResources().getString(label))
-        badge.setText(label)
-        badge.setTextColor(color)
-        badge.setChipBackgroundColor(ColorStateList.valueOf(background))
+        if (currentLabel != label) {
+            val text = resources.getText(label)
+            icon.contentDescription = text
+            badge.text = text
+            stateDescription = text
+        }
         val waiting: Boolean = on && state.isEmpty()
         detail.setText(
             if (waiting) R.string.status_waiting_note
@@ -121,18 +139,11 @@ class HookStatusCard(context: Context?, title: Int) : MaterialCardView(context) 
         detail.setVisibility(
             if ((info.isEmpty() && !waiting) || "ACTIVE" == state) View.GONE else View.VISIBLE
         )
-        setClickable(!info.isEmpty())
-        setFocusable(!info.isEmpty())
-        setOnClickListener(
-            OnClickListener { v: View? ->
-                if (!info.isEmpty())
-                    MaterialAlertDialogBuilder(getContext())
-                        .setTitle(R.string.status_details)
-                        .setMessage(info)
-                        .setPositiveButton(R.string.close, null)
-                        .show()
-            }
-        )
-        setStateDescription(getResources().getString(label))
+        isClickable = info.isNotEmpty()
+        isFocusable = info.isNotEmpty()
+        currentLabel = label
+        currentState = state
+        currentEnabled = on
+        currentInfo = info
     }
 }

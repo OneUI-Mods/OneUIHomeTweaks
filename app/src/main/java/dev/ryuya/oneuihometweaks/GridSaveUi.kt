@@ -12,21 +12,15 @@ import com.google.android.material.snackbar.Snackbar
 import kotlin.math.max
 
 /* A read-only preview precedes every explicit confirmation to persist icon positions. */
-class GridSaveUi(activity: Activity) {
-    private val activity: Activity
-    private val button: MaterialButton
+class GridSaveUi(private val activity: Activity, private val anchor: View) {
+    private var button: MaterialButton? = null
     private val main: Handler = Handler(Looper.getMainLooper())
     private var waiting: String = ""
 
     init {
-        this.activity = activity
-        button = activity.requireViewById<MaterialButton>(R.id.save_grid_positions)
-        button.setOnClickListener(
-            android.view.View.OnClickListener { v: View? -> request("preview", "") },
-        )
-        val p = GridSaveStore.prefs(activity)
-        if (GridSaveStore.valid(activity) && !p!!.getBoolean("ui_done", false)) {
-            waiting = (p!!.getString("token", ""))!!
+        val p = requireNotNull(GridSaveStore.prefs(activity))
+        if (!p.getBoolean("ui_done", false) && p.contains("token") && GridSaveStore.valid(activity)) {
+            waiting = p.getString("token", "").orEmpty()
             val token: String? = waiting
             main.post(Runnable { this.result() })
             main.postDelayed(
@@ -40,16 +34,22 @@ class GridSaveUi(activity: Activity) {
                 max(
                     1L,
                     GridSaveStore.MAX_AGE -
-                        (SystemClock.elapsedRealtime() - p!!.getLong("time", 0)),
+                        (SystemClock.elapsedRealtime() - p.getLong("time", 0)),
                 ),
             )
         }
+    }
+
+    fun bind(view: MaterialButton) {
+        button = view
+        view.setOnClickListener { request("preview", "") }
         availability()
     }
 
     fun availability() {
+        val view = button ?: return
         val p = activity.getSharedPreferences(ConfigProvider.PREFS, Activity.MODE_PRIVATE)
-        button.setEnabled(
+        view.setEnabled(
             waiting.isEmpty() &&
                 p.getBoolean("enabled", true) &&
                 p.getBoolean("home_enabled", true) &&
@@ -58,11 +58,11 @@ class GridSaveUi(activity: Activity) {
     }
 
     private fun request(action: String?, fingerprint: String?) {
-        button.setEnabled(false)
+        button?.isEnabled = false
         try {
             waiting = (GridSaveStore.enqueue(activity, action, fingerprint))!!
             val token: String? = waiting
-            Snackbar.make(button, R.string.grid_save_wait, Snackbar.LENGTH_SHORT).show()
+            Snackbar.make(button ?: anchor, R.string.grid_save_wait, Snackbar.LENGTH_SHORT).show()
             main.postDelayed(
                 Runnable {
                     if (token == waiting) {
@@ -141,5 +141,6 @@ class GridSaveUi(activity: Activity) {
 
     fun destroy() {
         main.removeCallbacksAndMessages(null)
+        button = null
     }
 }

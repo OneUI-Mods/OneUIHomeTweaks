@@ -46,10 +46,17 @@ class ConfigProvider : ContentProvider() {
         sort: String?,
     ): Cursor {
         require(ConfigProvider.URI == uri) { "Unknown URI" }
-        // Read-only compatibility for moving the animation-editor preference to Galaxy Settings Tools.
-        val legacySettings = Binder.getCallingUid() == Process.SYSTEM_UID && callingPackage == "com.android.settings"
-        if (Binder.getCallingUid() != Process.myUid() && !legacySettings) hostCaller()
-        val p = getContext()!!.getSharedPreferences(ConfigProvider.PREFS, Context.MODE_PRIVATE)
+        val uid = Binder.getCallingUid()
+        if (uid == Process.SYSTEM_UID && callingPackage == "com.android.settings") {
+            // Galaxy Settings Tools reads only this preference during migration.
+            val enabled = requireNotNull(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean("settings_enabled", true)
+            return MatrixCursor(arrayOf("settings_enabled"), 1).apply {
+                addRow(arrayOf(if (enabled) 1 else 0))
+            }
+        }
+        if (uid != Process.myUid()) hostCaller()
+        val p = requireNotNull(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val c =
             MatrixCursor(
                 arrayOf<String>(

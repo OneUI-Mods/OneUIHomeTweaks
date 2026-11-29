@@ -91,13 +91,9 @@ Recents focus-notification adjustment additionally uses Android System (`system`
 
 Distributed APKs are release builds signed with a dedicated key. Early debug builds have a different signature and must be uninstalled before installing a release build. Unsigned GitHub Actions artifacts cannot be installed directly.
 
-## Fine-grained animation scales
+## Galaxy Settings Tools
 
-Developer animation scale controls and per-app audio playback have moved to Galaxy Settings Tools.
-
-Enter 0.00–10.00 in 0.01 increments, or use the plus/minus buttons and slider. Lower values are faster; 0 disables animation. **Default** resets the input to 1.00, and **Save** applies it. Canceling or going back changes nothing. The three values are saved independently and the list shows the actual scales.
-
-Disabling this feature restores the stock selection dialog while preserving saved scales. Disabling Developer options itself follows the OS's normal reset behavior. No device or SystemUI restart is needed.
+Galaxy Settings Tools provides the developer animation-scale editor, per-app audio playback, and faster filtering in the stock Apps list.
 
 ## Before use
 

@@ -49,10 +49,8 @@ object GridSaveStore {
     fun valid(c: Context): Boolean {
         val p = GridSaveStore.prefs(c)
         val age: Long = SystemClock.elapsedRealtime() - p!!.getLong("time", -GridSaveStore.MAX_AGE)
-        return GridSaveStore.boot(c) >= 0 &&
-            GridSaveStore.boot(c) == p!!.getInt("boot", -1) &&
-            age >= 0 &&
-            age < GridSaveStore.MAX_AGE
+        return age in 0 until MAX_AGE &&
+            boot(c).let { it >= 0 && it == p.getInt("boot", -1) }
     }
 
     @JvmStatic

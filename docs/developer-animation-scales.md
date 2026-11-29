@@ -1,5 +1,7 @@
 # 開発者向けアニメーション倍率 — 0.18.0
 
+この文書は0.18.0での検証記録です。0.21.279以降、倍率編集画面はGalaxy Settings Toolsに移りました。
+
 ## 範囲と契約
 
 SM-S948Q / Android 17 / One UI 9 BZI9の実機SecSettings（versionName=17）を確認した。Android 16の既存のホーム・パネル処理は変更しない。新しいSettings入力UIはAndroid 17の契約だけを登録し、未知の版では標準UIへ戻す。
