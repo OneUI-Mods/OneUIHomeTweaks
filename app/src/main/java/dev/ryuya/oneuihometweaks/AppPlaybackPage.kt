@@ -3,18 +3,18 @@ package dev.ryuya.oneuihometweaks
 import android.app.Activity
 import android.app.AppOpsManager
 import android.content.Context
-import android.graphics.drawable.Drawable
+import android.graphics.Bitmap
 import android.icu.text.AlphabeticIndex
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
-import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -47,7 +47,9 @@ internal class AppPlaybackPage(
     private val style = AppPlaybackStyle(activity)
     private val index = AlphabeticIndex<String>(activity.resources.configuration.locales[0])
         .addLabels(Locale.ENGLISH).buildImmutableIndex()
-    private val icons = LruCache<String, Drawable.ConstantState>(48)
+    private val icons = AppPlaybackIcons(activity.packageManager, dp(28).coerceIn(1, 128), ::showIcon)
+    private var previousFirst = 0
+    private var scrollingDown = true
     private val defaultIcon = activity.packageManager.defaultActivityIcon.constantState
     private var visible = emptyList<Item>()
     private var duplicates = emptySet<String>()
@@ -152,6 +154,14 @@ internal class AppPlaybackPage(
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
+        list.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) = Unit
+            override fun onScroll(view: AbsListView?, first: Int, count: Int, total: Int) {
+                if (first != previousFirst) scrollingDown = first > previousFirst
+                previousFirst = first
+                targetIcons(first, count)
+            }
+        })
         refresh()
     }
 
@@ -216,6 +226,32 @@ internal class AppPlaybackPage(
         status.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
         list.visibility = if (visible.isEmpty()) View.INVISIBLE else View.VISIBLE
         adapter.notifyDataSetChanged()
+        if (visible.isEmpty()) icons.target(emptyList())
+        else targetIcons(list.firstVisiblePosition, list.childCount)
+    }
+
+    private fun targetIcons(first: Int, count: Int) {
+        if (closed || visible.isEmpty()) return
+        val start = first.coerceIn(0, visible.lastIndex)
+        val screen = count.takeIf { it > 0 } ?: 12
+        val end = (start + screen).coerceAtMost(visible.size)
+        val ahead = (screen * 2).coerceIn(12, 32)
+        val leading = if (scrollingDown) end until minOf(end + ahead, visible.size)
+            else start - 1 downTo maxOf(0, start - ahead)
+        val trailing = if (scrollingDown) start - 1 downTo maxOf(0, start - 4)
+            else end until minOf(end + 4, visible.size)
+        val targets = buildList {
+            for (range in listOf(start until end, leading, trailing)) {
+                for (position in range) {
+                    (visible[position] as? Item.Row)?.let { add(it.app.info) }
+                }
+            }
+        }
+        icons.target(targets)
+    }
+
+    private fun showIcon(key: AppPlaybackIcons.Key, bitmap: Bitmap) {
+        for (i in 0 until list.childCount) (list.getChildAt(i) as? AppRow)?.showIcon(key, bitmap)
     }
 
     private fun section(name: String): String {
@@ -280,8 +316,7 @@ internal class AppPlaybackPage(
             addView(textColumn, LinearLayout.LayoutParams(0, -2, 1f))
             addView(toggle, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(14) })
         }
-        private var iconPackage: String? = null
-        private var nextIcon: Runnable? = null
+        private var iconKey: AppPlaybackIcons.Key? = null
 
         init {
             addView(card, LayoutParams(-1, -2).apply {
@@ -322,23 +357,19 @@ internal class AppPlaybackPage(
         }
 
         private fun bindIcon(app: AppPlaybackOps.App) {
-            val pkg = app.info.packageName
-            if (iconPackage == pkg) return
-            iconPackage = pkg
-            nextIcon?.let(main::removeCallbacks)
-            nextIcon = null
-            val cached = icons.get(pkg)
-            icon.setImageDrawable((cached ?: defaultIcon)?.newDrawable(activity.resources))
-            if (cached != null) return
-            // While flinging, each recycled row drops its pending icon before binder work starts.
-            nextIcon = Runnable {
-                nextIcon = null
-                background({ app.info.loadIcon(activity.packageManager).constantState }) { result ->
-                    val iconState = result.getOrNull() ?: return@background
-                    icons.put(pkg, iconState)
-                    if (iconPackage == pkg) icon.setImageDrawable(iconState.newDrawable(activity.resources))
-                }
-            }.also { main.postDelayed(it, 75) }
+            val key = icons.key(app.info)
+            if (iconKey == key) {
+                icons.cached(key)?.let { icon.setImageBitmap(it) }
+                return
+            }
+            iconKey = key
+            val bitmap = icons.cached(key)
+            if (bitmap == null) icon.setImageDrawable(defaultIcon?.newDrawable(activity.resources))
+            else icon.setImageBitmap(bitmap)
+        }
+
+        fun showIcon(key: AppPlaybackIcons.Key, bitmap: Bitmap) {
+            if (iconKey == key) icon.setImageBitmap(bitmap)
         }
     }
 
@@ -360,7 +391,7 @@ internal class AppPlaybackPage(
         closed = true
         if (writing.isEmpty()) worker.shutdownNow() else worker.shutdown()
         main.removeCallbacksAndMessages(null)
-        icons.evictAll()
+        icons.close()
         (view.parent as? ViewGroup)?.removeView(view)
     }
 }
