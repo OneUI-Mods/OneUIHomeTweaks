@@ -528,7 +528,6 @@ class HookEntry : XposedModule() {
             DexEvidence.verifyAndDeoptimize(p.appInfo.sourceDir, launcherLoader)
             LauncherEarlyWakeupHooks.install(app, p.classLoader)
             LauncherFocusedDisplayHooks.install(app, p.classLoader)
-            EdgePanelNightModeHooks.install(app, p.classLoader)
             LauncherWidgetCornerResources.install(app, p.classLoader)
             LauncherLiveIconHooks.install(app, p.classLoader)
             if (BuildConfig.LAUNCHER_PREUPLOAD_WIDGET_BITMAPS) {
