@@ -7,9 +7,11 @@ import android.content.DialogInterface
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.CompoundButton
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.Switch
 import java.lang.reflect.Proxy
 
 internal data class AppPlaybackOptions(
@@ -93,6 +95,16 @@ internal class AppPlaybackOptionsMenu(
         system.isChecked = current.showSystem
         body.findViewById<View>(id("dialog_switch_section")).apply {
             visibility = View.VISIBLE
+            contentDescription = text("sec_menu_show_system")
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Switch::class.java.name
+                    info.isCheckable = true
+                    info.isChecked = system.isChecked
+                }
+            }
             setOnClickListener { system.isChecked = !system.isChecked }
         }
         val builder = builderType.getConstructor(Context::class.java).newInstance(activity)
