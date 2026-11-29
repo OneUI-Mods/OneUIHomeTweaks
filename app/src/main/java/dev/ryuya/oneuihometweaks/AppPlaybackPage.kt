@@ -10,6 +10,7 @@ import android.os.Looper
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -25,7 +26,10 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.text.Normalizer
+import java.util.Date
 import java.util.Locale
+import dev.ryuya.oneuihometweaks.AppPlaybackOptions.Filter
+import dev.ryuya.oneuihometweaks.AppPlaybackOptions.Sort
 import java.util.concurrent.Executors
 
 /** Content of the native Settings subpage. All package work is scoped to this screen. */
@@ -43,7 +47,17 @@ internal class AppPlaybackPage(
     private var closed = false
     private var loading = false
     private var stopped = false
-    private var loaded = false
+    private var loadedOptions: AppPlaybackOptions? = null
+    private val preferences = activity.getSharedPreferences(
+        "dev.ryuya.oneuihometweaks.audio_list", Context.MODE_PRIVATE,
+    )
+    private var options = AppPlaybackOptions(
+        Filter.entries.firstOrNull { it.name == preferences.getString("filter", null) } ?: Filter.ALL,
+        Sort.entries.firstOrNull { it.name == preferences.getString("sort", null) } ?: Sort.NAME,
+        preferences.getBoolean("system", false),
+    )
+    private val optionsMenu = AppPlaybackOptionsMenu(activity, { options }, ::selectOptions)
+    private val dateFormat = DateFormat.getDateFormat(activity)
     private var apps = emptyList<AppPlaybackOps.App>()
     private val style = AppPlaybackStyle(activity)
     private val index = AlphabeticIndex<String>(activity.resources.configuration.locales[0])
@@ -163,6 +177,7 @@ internal class AppPlaybackPage(
                 targetIcons(first, count)
             }
         })
+        optionsMenu.attach()
         refresh()
     }
 
@@ -177,15 +192,31 @@ internal class AppPlaybackPage(
         icons.target(emptyList())
     }
 
+    private fun selectOptions(picked: AppPlaybackOptions) {
+        if (picked == options) return
+        options = picked
+        preferences.edit().putString("filter", picked.filter.name).putString("sort", picked.sort.name)
+            .putBoolean("system", picked.showSystem).apply()
+        initialPosition = 0
+        initialOffset = 0
+        list.setSelection(0)
+        list.visibility = View.INVISIBLE
+        status.visibility = View.GONE
+        progress.visibility = View.VISIBLE
+        icons.target(emptyList())
+        refresh()
+    }
+
     private fun refresh() {
         if (loading || writing.isNotEmpty() || closed) return
+        val requested = options
         loading = true
-        if (!loaded) {
+        if (loadedOptions != requested) {
             progress.visibility = View.VISIBLE
             status.visibility = View.GONE
         }
         background({
-            val installed = ops.list()
+            val installed = ops.list(requested)
             val keys = installed.associate { app ->
                 app.info.packageName to normalize(app.label + " " + app.info.packageName)
             }
@@ -193,9 +224,13 @@ internal class AppPlaybackPage(
             Triple(installed, keys, repeated)
         }) { result ->
             loading = false
+            if (requested != options) {
+                refresh()
+                return@background
+            }
             progress.visibility = View.INVISIBLE
             result.onSuccess { (installed, keys, repeated) ->
-                loaded = true
+                loadedOptions = requested
                 apps = installed
                 searchKeys = keys
                 duplicates = repeated
@@ -208,7 +243,7 @@ internal class AppPlaybackPage(
                 }
             }.onFailure {
                 HookEntry.log("APP_PLAYBACK_LIST " + it.javaClass.simpleName)
-                if (!loaded) {
+                if (loadedOptions != requested) {
                     status.text = strings.getText(R.string.app_playback_failed)
                     status.visibility = View.VISIBLE
                 }
@@ -216,7 +251,7 @@ internal class AppPlaybackPage(
         }
     }
 
-    fun readyForHotReload(): Boolean = writing.isEmpty()
+    fun readyForHotReload(): Boolean = writing.isEmpty() && !optionsMenu.showing()
 
     fun state(): Array<Any> = arrayOf(
         search.text.toString(),
@@ -225,9 +260,11 @@ internal class AppPlaybackPage(
     )
 
     private fun filter() {
+        if (loadedOptions != options) return
         val query = normalize(search.text.toString()).trim()
         val matches = apps.filter { searchKeys.getValue(it.info.packageName).contains(query) }
-        val groups = if (query.isEmpty()) matches.groupBy { section(it.label) } else mapOf("" to matches)
+        val groups = if (query.isEmpty() && options.sort == Sort.NAME) matches.groupBy { section(it.label) }
+            else mapOf("" to matches)
         visible = buildList {
             for ((heading, group) in groups) {
                 if (heading.isNotEmpty()) add(Item.Heading(heading))
@@ -243,7 +280,7 @@ internal class AppPlaybackPage(
     }
 
     private fun targetIcons(first: Int, count: Int) {
-        if (closed || stopped || visible.isEmpty()) return
+        if (closed || stopped || visible.isEmpty() || loadedOptions != options) return
         val start = first.coerceIn(0, visible.lastIndex)
         val screen = count.takeIf { it > 0 } ?: 12
         val end = (start + screen).coerceAtMost(visible.size)
@@ -274,6 +311,10 @@ internal class AppPlaybackPage(
     }
 
     private fun change(app: AppPlaybackOps.App, enabled: Boolean) {
+        if (loading || loadedOptions != options) {
+            adapter.notifyDataSetChanged()
+            return
+        }
         val pkg = app.info.packageName
         if (!writing.add(pkg)) return
         adapter.notifyDataSetChanged()
@@ -284,7 +325,7 @@ internal class AppPlaybackPage(
             if (actual != null) apps = apps.map {
                 if (it.info.packageName == pkg) it.copy(mode = actual) else it
             }
-            filter()
+            if (loadedOptions == options) filter() else refresh()
             if (actual != mode) {
                 Toast.makeText(activity, strings.getText(R.string.app_playback_failed), Toast.LENGTH_SHORT).show()
             }
@@ -347,13 +388,14 @@ internal class AppPlaybackPage(
             card.background = style.row(item.first, item.last)
             separator.visibility = if (item.last) INVISIBLE else VISIBLE
             label.text = app.label
-            val showPackage = app.label in duplicates
-            detail.text = when (app.mode) {
-                AppOpsManager.MODE_ALLOWED, AppOpsManager.MODE_IGNORED, AppOpsManager.MODE_ERRORED ->
-                    if (showPackage) pkg else ""
-                else -> if (showPackage) strings.getString(R.string.app_playback_row, modeLabel(app.mode), pkg)
-                    else modeLabel(app.mode)
-            }
+            detail.text = listOfNotNull(
+                if (app.label in duplicates) pkg else null,
+                app.time?.let { dateFormat.format(Date(it)) },
+                when (app.mode) {
+                    AppOpsManager.MODE_ALLOWED, AppOpsManager.MODE_IGNORED, AppOpsManager.MODE_ERRORED -> null
+                    else -> modeLabel(app.mode)
+                },
+            ).joinToString(" · ")
             detail.visibility = if (detail.text.isNotEmpty()) VISIBLE else GONE
             bindIcon(app)
             toggle.setOnCheckedChangeListener(null)
@@ -403,6 +445,7 @@ internal class AppPlaybackPage(
         closed = true
         if (writing.isEmpty()) worker.shutdownNow() else worker.shutdown()
         main.removeCallbacksAndMessages(null)
+        optionsMenu.close()
         icons.close()
         (view.parent as? ViewGroup)?.removeView(view)
     }

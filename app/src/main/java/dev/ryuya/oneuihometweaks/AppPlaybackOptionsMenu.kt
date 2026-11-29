@@ -1,0 +1,126 @@
+package dev.ryuya.oneuihometweaks
+
+import android.app.Activity
+import android.app.Dialog
+import android.content.Context
+import android.content.DialogInterface
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.widget.CompoundButton
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import java.lang.reflect.Proxy
+
+internal data class AppPlaybackOptions(
+    val filter: Filter = Filter.ALL,
+    val sort: Sort = Sort.NAME,
+    val showSystem: Boolean = false,
+) {
+    enum class Filter { ALL, INSTALLED, ENABLED, DISABLED }
+    enum class Sort { NAME, LAST_USED, LAST_UPDATED }
+}
+
+/** Host menu and dialog resources also used in Settings > Apps. */
+internal class AppPlaybackOptionsMenu(
+    private val activity: Activity,
+    private val selected: () -> AppPlaybackOptions,
+    private val save: (AppPlaybackOptions) -> Unit,
+) {
+    private val itemId = View.generateViewId()
+    private val loader = activity.classLoader
+    private val providerType = loader.loadClass("androidx.core.view.MenuProvider")
+    private val builderType = loader.loadClass("androidx.appcompat.app.AlertDialog\$Builder")
+    private val title = text("sec_filter_and_sort_by")
+    private var dialog: Dialog? = null
+    private val provider = Proxy.newProxyInstance(loader, arrayOf(providerType)) { proxy, method, args ->
+        when (method.name) {
+            "onCreateMenu" -> {
+                val menu = args?.firstOrNull() as Menu
+                if (menu.findItem(itemId) == null) {
+                    menu.add(Menu.NONE, itemId, Menu.NONE, title)
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+                }
+                null
+            }
+            "onMenuItemSelected" -> {
+                val item = args?.firstOrNull() as? MenuItem
+                if (item?.itemId != itemId) false else {
+                    runCatching(::show).onFailure { HookEntry.log("APP_PLAYBACK_OPTIONS ${it.javaClass.simpleName}: ${it.message}") }
+                    true
+                }
+            }
+            "equals" -> proxy === args?.firstOrNull()
+            "hashCode" -> System.identityHashCode(proxy)
+            "toString" -> "AppPlaybackOptionsMenu"
+            else -> null
+        }
+    }
+
+    fun attach() {
+        activity.javaClass.getMethod("addMenuProvider", providerType).invoke(activity, provider)
+    }
+
+    fun close() {
+        dialog?.dismiss()
+        dialog = null
+        activity.javaClass.getMethod("removeMenuProvider", providerType).invoke(activity, provider)
+    }
+
+    fun showing(): Boolean = dialog?.isShowing == true
+
+    private fun show() {
+        if (showing()) return
+        val body = activity.layoutInflater.inflate(id("sec_filter_order_dialog", "layout"), null)
+        val filter = body.findViewById<RadioGroup>(id("group_filter"))
+        val sort = body.findViewById<RadioGroup>(id("group_order"))
+        val current = selected()
+        val filters = buttonIds(body, listOf(
+            "filter_all" to "sec_all_text_app",
+            "filter_installed_by_user" to "sec_installed_by_user",
+            "filter_enable" to "sec_enable_text_app",
+            "filter_disable" to "sec_disable_text_app",
+        ))
+        val sorts = buttonIds(body, listOf(
+            "order_name" to "sec_sort_by_name",
+            "order_last_used" to "sec_sort_by_last_used",
+            "order_last_updated" to "sec_sort_by_last_updated",
+        ))
+        filter.check(filters[current.filter.ordinal])
+        body.findViewById<View>(id("order_size")).visibility = View.GONE
+        sort.check(sorts[current.sort.ordinal])
+        val system = body.findViewById<CompoundButton>(id("dialog_switch"))
+        system.isChecked = current.showSystem
+        body.findViewById<View>(id("dialog_switch_section")).apply {
+            visibility = View.VISIBLE
+            setOnClickListener { system.isChecked = !system.isChecked }
+        }
+        val builder = builderType.getConstructor(Context::class.java).newInstance(activity)
+        builderType.getMethod("setTitle", CharSequence::class.java).invoke(builder, title)
+        builderType.getMethod("setView", View::class.java).invoke(builder, body)
+        val confirm = DialogInterface.OnClickListener { _, _ ->
+            val picked = AppPlaybackOptions(
+                AppPlaybackOptions.Filter.entries.getOrElse(filters.indexOf(filter.checkedRadioButtonId)) { current.filter },
+                AppPlaybackOptions.Sort.entries.getOrElse(sorts.indexOf(sort.checkedRadioButtonId)) { current.sort },
+                system.isChecked,
+            )
+            save(picked)
+        }
+        builderType.getMethod("setPositiveButton", Int::class.javaPrimitiveType, DialogInterface.OnClickListener::class.java)
+            .invoke(builder, id("okay", "string"), confirm)
+        dialog = (builderType.getMethod("create").invoke(builder) as Dialog).also {
+            runCatching { it.javaClass.getMethod("seslSetBackgroundBlurEnabled").invoke(it) }
+            it.setOnDismissListener { dialog = null }
+            it.show()
+        }
+    }
+
+    private fun buttonIds(body: View, labelById: List<Pair<String, String>>): List<Int> =
+        labelById.map { (button, label) ->
+            id(button).also { body.findViewById<RadioButton>(it).text = text(label) }
+        }
+
+    private fun text(name: String): CharSequence = activity.getText(id(name, "string"))
+    private fun id(name: String, type: String = "id"): Int =
+        activity.resources.getIdentifier(name, type, activity.packageName).also { check(it != 0) }
+}

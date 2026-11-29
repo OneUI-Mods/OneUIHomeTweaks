@@ -164,5 +164,4 @@
     <string name="app_playback_foreground">Foreground only</string>
     <string name="app_playback_unknown">Unknown</string>
     <string name="app_playback_failed">Could not update or read app audio playback.</string>
-    <string name="app_playback_row" translatable="false">%1$s · %2$s</string>
 </resources>
