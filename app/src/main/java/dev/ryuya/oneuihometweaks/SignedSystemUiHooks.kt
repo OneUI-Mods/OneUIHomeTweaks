@@ -14,6 +14,7 @@ internal class SignedSystemUiHooks : SystemUiCodeV1 {
             ShadePerformanceTrace.install(loader)
         }
         BackGestureArrowHooks.install(app, loader)
+        NavigationOverlayNotifications.install(app, loader)
         AppUnlockMotion.install(app, loader)
         if (Build.VERSION.SDK_INT == 37) StockSurfaceAnimationHooks.install(app, loader)
         InteractionRefresh.install(app, loader, home = false)
