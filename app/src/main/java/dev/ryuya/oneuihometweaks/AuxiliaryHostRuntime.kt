@@ -57,9 +57,11 @@ internal object AuxiliaryHostRuntime {
                 editor.reattachControllers(previousState)
                 playback.reattach(previousState)
                 currentState = {
-                    (editor.liveControllers().asList() + playback.liveFragments().asList()).toTypedArray()
+                    (editor.liveControllers().asList() + playback.liveState()).toTypedArray()
                 }
-                readyToRetire = { editor.readyForHotReload() && startup.readyForHotReload() }
+                readyToRetire = {
+                    editor.readyForHotReload() && startup.readyForHotReload() && playback.readyForHotReload()
+                }
             } else {
                 check(app.packageName == PREVIEW)
                 if (Build.VERSION.SDK_INT < 36) error("Wallpaper preview requires Android 16")
