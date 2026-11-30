@@ -16,6 +16,7 @@ internal object DexKitConfig {
             "layout-v2:",
             LAYOUT_RULE,
             "home-preview-v2",
+            dev.ryuya.oneuihometweaks.HomeUnlockDiscovery.RULE,
             "volumestar-v2",
             VOLUMESTAR_RULE,
             "volumestar-glass-v2",

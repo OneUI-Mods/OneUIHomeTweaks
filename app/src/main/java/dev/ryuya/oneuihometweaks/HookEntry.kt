@@ -327,7 +327,7 @@ class HookEntry : XposedModule() {
     }
 
     private fun installUnlockOnly(app: Application, loader: ClassLoader?): Boolean {
-        if (loader == null || !unlockMotion.install(loader)) return false
+        if (loader == null || !unlockMotion.install(loader, app.applicationInfo.sourceDir)) return false
         val settingsUri = requireNotNull(ConfigProvider.URI)
         val configWorker = LauncherWorker("OneUIHomeTweaks")
         launcherWorker = configWorker
@@ -581,7 +581,7 @@ class HookEntry : XposedModule() {
             if (BuildConfig.LAUNCHER_SKIP_ICON_BLUR) {
                 LauncherTransitionIconBlur.install(app, p.classLoader)
             }
-            unlockMotion.install(p.classLoader)
+            unlockMotion.install(p.classLoader, app.applicationInfo.sourceDir)
             if (Build.VERSION.SDK_INT == 37) {
                 StockSurfaceAnimationHooks.install(app, p.classLoader)
             }

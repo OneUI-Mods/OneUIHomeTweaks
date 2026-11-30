@@ -9,7 +9,8 @@ import android.view.Display
 import android.view.View
 import android.os.SystemClock
 import java.util.WeakHashMap
-import dev.ryuya.oneuihometweaks.compat.compatibleDeclaredMethod
+import dev.ryuya.oneuihometweaks.compat.DexRuntimeCache
+import java.lang.reflect.Modifier
 
 /** A visual adjustment to the existing post-authentication Launcher transition. */
 internal class HomeUnlockMotion {
@@ -38,10 +39,10 @@ internal class HomeUnlockMotion {
         }
     }
 
-    fun install(loader: ClassLoader): Boolean {
+    fun install(loader: ClassLoader, apk: String): Boolean {
         if (!supportsDevice()) return false
         return try {
-            installHooks(loader)
+            installHooks(loader, apk)
             wallpaper = HomeUnlockWallpaper.install(loader)
             // Launcher code is replaced as a whole generation by API 102.
             HookEntry.log("HOME_UNLOCK_MOTION_READY")
@@ -55,24 +56,11 @@ internal class HomeUnlockMotion {
         }
     }
 
-    private fun installHooks(loader: ClassLoader) {
-        val bridge = ModernHook.findClass("v5.t", loader)
-        val listener = ModernHook.findClass("v5.q", loader)
-        check(
-            bridge.superclass?.name ==
-                "com.android.systemui.shared.system.smartspace.ILauncherUnlockAnimationController\$Stub",
-        )
-        check(AnimatorListenerAdapter::class.java.isAssignableFrom(listener))
-        val rootView = listener.getDeclaredField("c").apply { isAccessible = true }
-        check(rootView.type == View::class.java)
-        val play = bridge.compatibleDeclaredMethod(
-            "e", View::class.java, Long::class.javaPrimitiveType, Long::class.javaPrimitiveType,
-        )
-        val start = listener.compatibleDeclaredMethod(
-            "onAnimationStart", Animator::class.java, Boolean::class.javaPrimitiveType,
-        )
-        check(play.returnType == Void.TYPE && start.returnType == Void.TYPE)
-        check(listOf(play, start, rootView).none { java.lang.reflect.Modifier.isStatic(it.modifiers) })
+    private fun installHooks(loader: ClassLoader, apk: String) {
+        val known = mapOf("controller" to "v5.t", "start" to "e", "listener" to "v5.q", "root" to "c")
+        val (play, start, rootView) = runCatching { bind(loader, known) }.getOrElse {
+            bind(loader, DexRuntimeCache.query(apk, HomeUnlockDiscovery.RULE, HomeUnlockDiscovery::resolve))
+        }
 
         val startHook = ModernHook.hookMethod(start, object : ModernHook.Callback() {
             override fun beforeHookedMethod(param: ModernHook.Param) {
@@ -119,6 +107,30 @@ internal class HomeUnlockMotion {
             startHook.unhook()
             throw error
         }
+    }
+
+    private data class Bindings(
+        val play: java.lang.reflect.Method,
+        val start: java.lang.reflect.Method,
+        val root: java.lang.reflect.Field,
+    )
+
+    private fun bind(loader: ClassLoader, names: Map<String, String?>): Bindings {
+        val controller = Class.forName(checkNotNull(names["controller"]), false, loader)
+        val listener = Class.forName(checkNotNull(names["listener"]), false, loader)
+        check(controller.classLoader === loader && listener.classLoader === loader)
+        check(controller.superclass?.name == HomeUnlockDiscovery.CONTROLLER_PARENT)
+        check(AnimatorListenerAdapter::class.java.isAssignableFrom(listener))
+        val root = listener.getDeclaredField(checkNotNull(names["root"])).apply { isAccessible = true }
+        check(root.type == View::class.java && !Modifier.isStatic(root.modifiers))
+        val play = controller.getDeclaredMethod(
+            checkNotNull(names["start"]), View::class.java, Long::class.javaPrimitiveType, Long::class.javaPrimitiveType,
+        )
+        val start = listener.getDeclaredMethod(
+            "onAnimationStart", Animator::class.java, Boolean::class.javaPrimitiveType,
+        )
+        check(listOf(play, start).all { it.returnType == Void.TYPE && !Modifier.isStatic(it.modifiers) })
+        return Bindings(play, start, root)
     }
 
     private fun eligible(root: View): Boolean =
