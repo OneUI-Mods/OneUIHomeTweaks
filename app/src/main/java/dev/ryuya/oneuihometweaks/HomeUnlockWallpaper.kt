@@ -9,6 +9,7 @@ import android.view.View
 import android.view.animation.Interpolator
 import dev.ryuya.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.ref.WeakReference
+import java.lang.reflect.Modifier
 import java.lang.reflect.Proxy
 
 /** Drives One UI Home's existing wallpaper animator for the normal unlock-to-home route. */
@@ -33,6 +34,19 @@ internal class HomeUnlockWallpaper private constructor(
     private val duration = animatorClass.getDeclaredField("finalDuration").apply { isAccessible = true }
     private val interpolator = animatorClass.getDeclaredField("finalInterpolator").apply { isAccessible = true }
     private val cancel = close.returnType.compatibleDeclaredMethod("cancel")
+
+    init {
+        check(close.returnType.name == animatorClass.name + "\$PendingStart")
+        check(listOf(start, end, cancel).all { it.returnType == Void.TYPE })
+        check(listOf(close, start, end, cancel).none { Modifier.isStatic(it.modifiers) })
+        check(open.type == Boolean::class.javaPrimitiveType)
+        check(pending.type.name == animatorClass.name + "\$StartRequest")
+        check(runner.type.name == "android.view.IRemoteAnimationRunner")
+        check(running.type == ValueAnimator::class.java)
+        check(duration.type == Long::class.javaPrimitiveType && interpolator.type == Interpolator::class.java)
+        check(listOf(open, pending, runner, running, finalScale, initialScale, maxScale, duration, interpolator)
+            .none { Modifier.isStatic(it.modifiers) })
+    }
     private val noOp = Proxy.newProxyInstance(callbackType.classLoader, arrayOf(callbackType)) { _, method, _ ->
         if (method.name == "invoke") unit else null
     }

@@ -76,6 +76,7 @@ class HookEntry : XposedModule() {
     private val circleRecents = CircleSearchRecents()
     private val folders: FolderHooks = FolderHooks()
     private val unlockMotion = HomeUnlockMotion()
+    private var unlockOnly = false
     private val iconOverlap = IconOverlapHooks()
     private var initialized: Boolean = false
     private var pendingHomeActivity = WeakReference<Activity>(null)
@@ -206,7 +207,7 @@ class HookEntry : XposedModule() {
 
             SystemUiHookScopes.tryRetireIf {
                 if (!configWorker.tryPause()) return@tryRetireIf false
-                if (!homeLayout.pauseForHotReload()) {
+                if (!unlockOnly && !homeLayout.pauseForHotReload()) {
                     configWorker.resume()
                     return@tryRetireIf false
                 }
@@ -252,8 +253,10 @@ class HookEntry : XposedModule() {
                 SystemUiHookScopes.bind(scope) {
                     attachLauncher(target, app)
                     check(initialized && !failed) { "Launcher hooks did not attach" }
-                    pages.restoreObservations(state.getOrNull(3))
-                    drawer.reconnect(state.getOrNull(4))
+                    if (!unlockOnly) {
+                        pages.restoreObservations(state.getOrNull(3))
+                        drawer.reconnect(state.getOrNull(4))
+                    }
                     if (guard != null) scheduleHealthy(guard, deadline)
                 }
             } catch (error: Throwable) {
@@ -304,12 +307,51 @@ class HookEntry : XposedModule() {
         val scope = prepareLauncherScope()
         SystemUiHookScopes.bind(scope) {
             scope.onRetire(::closeLauncher)
+            if (!HookCompatibility.isCurrentSupported() && !isVerifiedAndroid17Target(target.classLoader)) {
+                if (!installUnlockOnly(app, target.classLoader)) {
+                    HostStatus.report(app, "UNSUPPORTED", "Launcher and unlock contracts")
+                    return@bind
+                }
+                unlockOnly = true
+                initialized = true
+                launcherPackage = target
+                HostStatus.report(app, "LIMITED", "Home unlock animation")
+                return@bind
+            }
             if (BuildConfig.LAUNCHER_PERF_TRACE) LauncherPerformanceTrace.install(target.classLoader)
             InteractionRefresh.install(app, target.classLoader, home = true)
             homeLayout.start(app)
             installLauncher(target, app)
             if (initialized) launcherPackage = target
         }
+    }
+
+    private fun installUnlockOnly(app: Application, loader: ClassLoader?): Boolean {
+        if (loader == null || !unlockMotion.install(loader)) return false
+        val settingsUri = requireNotNull(ConfigProvider.URI)
+        val configWorker = LauncherWorker("OneUIHomeTweaks")
+        launcherWorker = configWorker
+        fun read() {
+            val enabled = runCatching {
+                app.contentResolver.query(settingsUri, null, null, null, null)?.use { cursor ->
+                    cursor.moveToFirst() &&
+                        cursor.getInt(cursor.getColumnIndexOrThrow("enabled")) != 0 &&
+                        cursor.getInt(cursor.getColumnIndexOrThrow(HomeUnlockMotion.KEY)) != 0
+                } == true
+            }.getOrDefault(false)
+            launcherMain.post {
+                if (!launcherRetired) unlockMotion.configure(enabled)
+            }
+        }
+        val observer = object : ContentObserver(configWorker.handler) {
+            override fun onChange(selfChange: Boolean) = read()
+        }
+        ModernHook.afterGenerationActivation {
+            app.contentResolver.registerContentObserver(settingsUri, false, observer)
+            configWorker.handler.post(::read)
+        }
+        ModernHook.onGenerationRetired { app.contentResolver.unregisterContentObserver(observer) }
+        return true
     }
 
     private fun closeLauncher() {
@@ -374,8 +416,7 @@ class HookEntry : XposedModule() {
                         hostAttached ||
                             (HookEntry.LAUNCHER != p.packageName) ||
                             !HookCompatibility.isCurrentSupported() ||
-                            ("SM-S948Q" != Build.MODEL) ||
-                            Process.myUid() / 100000 != 0
+                                    Process.myUid() / 100000 != 0
                     )
                         return
                     val base: Context? = param.args[0] as Context?
@@ -411,14 +452,14 @@ class HookEntry : XposedModule() {
                         DexSymbols.whenPrepared(app, requireProof = !reviewed) {
                             try {
                                 if (
-                                    (!reviewed && !isVerifiedAndroid17Target(p.classLoader)) ||
-                                        ("SM-S948Q" != Build.MODEL) ||
+                                    (!reviewed && !isVerifiedAndroid17Target(p.classLoader) &&
+                                        !(p.packageName == LAUNCHER && HomeUnlockMotion.supportsDevice())) ||
                                         Process.myUid() / 100000 != 0
                                 ) {
                                     HostStatus.report(
                                         app,
                                         "UNSUPPORTED",
-                                        "SDK/model/user compatibility gate",
+                                        "SDK, user or host contract",
                                     )
                                     return@whenPrepared
                                 }
@@ -477,7 +518,7 @@ class HookEntry : XposedModule() {
 
     private fun isVerifiedAndroid17Target(loader: ClassLoader?): Boolean =
         Build.VERSION.SDK_INT == 37 && "samsung".equals(Build.MANUFACTURER, ignoreCase = true) &&
-            Build.MODEL == "SM-S948Q" && DexSymbols.provenTarget(loader)
+            DexSymbols.provenTarget(loader)
 
     private fun installLauncher(p: HookEntry.TargetPackage, app: Application) {
         if (HookEntry.LAUNCHER != p.packageName || HookEntry.LAUNCHER != p.processName) return
@@ -485,12 +526,11 @@ class HookEntry : XposedModule() {
             if (
                 (!HookCompatibility.isCurrentSupported() && !isVerifiedAndroid17Target(p.classLoader)) ||
                     !"samsung".equals(Build.MANUFACTURER, ignoreCase = true) ||
-                    ("SM-S948Q" != Build.MODEL) ||
                     Process.myUid() / 100000 != 0 ||
                     p.appInfo == null
             ) {
                 HookEntry.log(
-                    "UNSUPPORTED: manufacturer, model, SDK or owner user. No hooks installed."
+                    "UNSUPPORTED: manufacturer, SDK, owner user or host contract."
                 )
                 return
             }
@@ -541,7 +581,7 @@ class HookEntry : XposedModule() {
             if (BuildConfig.LAUNCHER_SKIP_ICON_BLUR) {
                 LauncherTransitionIconBlur.install(app, p.classLoader)
             }
-            unlockMotion.install(app, p.classLoader)
+            unlockMotion.install(p.classLoader)
             if (Build.VERSION.SDK_INT == 37) {
                 StockSurfaceAnimationHooks.install(app, p.classLoader)
             }

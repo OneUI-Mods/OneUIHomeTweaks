@@ -8,7 +8,7 @@ An Android app for customizing Samsung One UI Home. Adjust home-screen and app-d
 
 For home-screen app names and the Finder area at the bottom, the module can inspect the background immediately around each label and choose readable black or white text. Different bright and dark areas on the same page can use different colors. It does not change status-bar colors.
 
-**Development and physical-device validation are ongoing.** The verified baseline is Galaxy S26 Ultra (SM-S948Q) on Android 17 / One UI 9 (BZI9) with Vector 2.2. Root and a compatible framework are required.
+**Development and physical-device validation are ongoing.** The verified baseline is Galaxy S26 Ultra (SM-S948Q) on Android 17 / One UI 9 (BZI9) with Vector 2.2. Root and a compatible framework are required. On other Galaxy devices running Android 17, a host must pass its class and member checks. The Home unlock transition is checked independently.
 
 Starting with 0.21.52, [Galaxy Glass Tools](https://github.com/OneUI-Mods/GalaxyGlassTools) manages the glass appearance and imports existing glass preferences once.
 

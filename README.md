@@ -8,7 +8,7 @@ SamsungのOne UI HomeをカスタマイズするAndroidアプリです。ホー�
 
 ホームの各アプリ名と下部のファインダーについて、文字のすぐ周囲に描画されている背景の明暗を調べ、読みやすい黒か白を選べます。同じページ内でも、明るい場所と暗い場所で別々の文字色になります。ステータスバーの色は変更しません。
 
-**現在は開発・実機検証中です。** 対応を確認している環境はGalaxy S26 Ultra（SM-S948Q）、Android 17 / One UI 9（BZI9）、Vector 2.2です。rootと対応するフレームワークが必要です。
+**現在は開発・実機検証中です。** 対応を確認している環境はGalaxy S26 Ultra（SM-S948Q）、Android 17 / One UI 9（BZI9）、Vector 2.2です。rootと対応するフレームワークが必要です。他のAndroid 17のGalaxyでは必要な参照が一致したホストを有効にします。ホームのアンロック演出は独立して照合します。
 
 0.21.52以降、ガラスの設定は専用の [Galaxy Glass Tools](https://github.com/OneUI-Mods/GalaxyGlassTools) に移りました。旧版のガラス設定は専用アプリが一度引き継ぎます。
 

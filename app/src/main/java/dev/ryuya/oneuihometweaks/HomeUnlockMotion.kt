@@ -3,7 +3,6 @@ package dev.ryuya.oneuihometweaks
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
-import android.app.Application
 import android.os.Build
 import android.os.Looper
 import android.view.Display
@@ -39,20 +38,20 @@ internal class HomeUnlockMotion {
         }
     }
 
-    fun install(app: Application, loader: ClassLoader) {
-        if (!supportsDevice()) return
-        try {
-            @Suppress("DEPRECATION")
-            val version = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
-            if (!HookCompatibility.matchesLauncherVersion(37, version)) return
+    fun install(loader: ClassLoader): Boolean {
+        if (!supportsDevice()) return false
+        return try {
             installHooks(loader)
             wallpaper = HomeUnlockWallpaper.install(loader)
             // Launcher code is replaced as a whole generation by API 102.
             HookEntry.log("HOME_UNLOCK_MOTION_READY")
+            true
         } catch (error: Exception) {
             HookEntry.log("HOME_UNLOCK_MOTION_UNAVAILABLE ${error.javaClass.simpleName}")
+            false
         } catch (error: LinkageError) {
             HookEntry.log("HOME_UNLOCK_MOTION_UNAVAILABLE ${error.javaClass.simpleName}")
+            false
         }
     }
 
@@ -73,6 +72,7 @@ internal class HomeUnlockMotion {
             "onAnimationStart", Animator::class.java, Boolean::class.javaPrimitiveType,
         )
         check(play.returnType == Void.TYPE && start.returnType == Void.TYPE)
+        check(listOf(play, start, rootView).none { java.lang.reflect.Modifier.isStatic(it.modifiers) })
 
         val startHook = ModernHook.hookMethod(start, object : ModernHook.Callback() {
             override fun beforeHookedMethod(param: ModernHook.Param) {
@@ -130,6 +130,6 @@ internal class HomeUnlockMotion {
         private const val SAMSUNG_DURATION = 200L
 
         fun supportsDevice(): Boolean =
-            Build.VERSION.SDK_INT == 37 && HookCompatibility.supportsRecentsFocus(37, Build.FINGERPRINT)
+            Build.VERSION.SDK_INT == 37 && Build.MANUFACTURER.equals("samsung", ignoreCase = true)
     }
 }
