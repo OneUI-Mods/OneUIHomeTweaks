@@ -6,7 +6,7 @@ internal object DexKitConfig {
     val MODULE_VERSION
         get() = dev.ryuya.oneuihometweaks.BuildConfig.VERSION_CODE
 
-    const val PROFILE_HASH = "fc64d85ecf988e2308648a38bf63b872829bc72b3c9617def63109aa0e86a4d4"
+    const val PROFILE_HASH = "5fefb5d1e6152a8f20e14b750403dc5c6328845b7542d01b8ecab21ba86319ec"
     const val LAYOUT_RULE = "layout-v3:"
     const val VOLUMESTAR_RULE = "volumestar-v3"
     val FEATURE_PREFIXES =
@@ -30,7 +30,6 @@ internal object DexKitConfig {
             "com.android.systemui",
             "com.samsung.android.app.dressroom",
             "com.samsung.android.app.homestar",
-            "com.samsung.android.app.smartcapture",
             "com.samsung.android.soundassistant",
             "com.sec.android.app.launcher",
         )
@@ -156,42 +155,6 @@ internal object DexKitConfig {
                     "kotlinx.coroutines.CoroutineScopeKt",
                     "kotlinx.coroutines.CoroutineStart",
                     "kotlinx.coroutines.flow.StateFlow",
-                ),
-            "com.samsung.android.app.smartcapture" to
-                listOf(
-                    "Ic.u0",
-                    "Jc.d",
-                    "P.O",
-                    "P.c",
-                    "P.p0",
-                    "P.u",
-                    "androidx.compose.runtime.Composer",
-                    "androidx.compose.ui.Modifier",
-                    "androidx.lifecycle.Lifecycle\$State",
-                    "androidx.lifecycle.LifecycleOwner",
-                    "androidx.lifecycle.LifecycleRegistry",
-                    "androidx.preference.DialogPreference",
-                    "androidx.preference.Preference",
-                    "androidx.savedstate.SavedStateRegistryController",
-                    "fp.k1",
-                    "g3.i",
-                    "gp.d",
-                    "kotlinx.coroutines.CoroutineScope",
-                    "kotlinx.coroutines.CoroutineStart",
-                    "kotlinx.coroutines.flow.StateFlow",
-                    "q0.c",
-                    "q0.g1",
-                    "q0.k0",
-                    "q0.s",
-                    "t.a",
-                    "t.c",
-                    "u.a",
-                    "u.c",
-                    "v.v",
-                    "w.v",
-                    "x2.c",
-                    "y3.r",
-                    "z5.b",
                 ),
             "com.samsung.android.soundassistant" to
                 listOf(
@@ -587,7 +550,6 @@ internal object DexKitConfig {
     val KNOWN_VERSIONS =
         mapOf(
             "com.samsung.android.app.homestar" to setOf(1750005030L, 1800005036L),
-            "com.samsung.android.app.smartcapture" to setOf(617609000L, 624429000L),
             "com.samsung.android.soundassistant" to setOf(850000002L, 900000011L),
             "com.sec.android.app.launcher" to setOf(1750305027L, 1800705053L),
             "com.android.systemui" to setOf(36L, 37L),
@@ -600,7 +562,6 @@ internal object DexKitConfig {
                     "com.android.systemui",
                     "com.samsung.android.app.dressroom",
                     "com.samsung.android.app.homestar",
-                    "com.samsung.android.app.smartcapture",
                     "com.samsung.android.soundassistant",
                     "com.sec.android.app.launcher",
                 ),
@@ -609,7 +570,6 @@ internal object DexKitConfig {
                     "com.android.systemui",
                     "com.samsung.android.app.dressroom",
                     "com.samsung.android.app.homestar",
-                    "com.samsung.android.app.smartcapture",
                     "com.samsung.android.soundassistant",
                     "com.sec.android.app.launcher",
                 ),
