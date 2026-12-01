@@ -2,7 +2,7 @@
 
 Installation requires Android 15 (API 35) or later.
 
-Android 15 and 16 Galaxy devices can try the post-unlock animation on compatible One UI Home builds. Enable the module for One UI Home in Vector. Wallpaper, SystemUI, and other Home features require Android 17.
+Android 15 and 16 Galaxy devices can try the post-unlock animation on compatible One UI Home builds. On Android 16, support includes the wallpaper animation started by One UI Home when unlocking. Enable the module for One UI Home in Vector. SystemUI and other Home features require Android 17.
 
 [日本語](README.md) · English
 

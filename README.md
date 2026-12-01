@@ -2,7 +2,7 @@
 
 インストールにはAndroid 15（API 35）以降が必要です。
 
-Android 15・16のGalaxyでは、対応するOne UIホームの解除後アニメーションを試験提供します。VectorでOne UIホームを対象にしてください。壁紙、SystemUIとホームのほかの機能はAndroid 17が対象です。
+Android 15・16のGalaxyでは、対応するOne UIホームの解除後アニメーションを試験提供します。Android 16では解除時に純正が開始する壁紙アニメーションにも対応します。VectorでOne UIホームを対象にしてください。SystemUIとホームのほかの機能はAndroid 17が対象です。
 
 [日本語](README.md) · [English](README.en.md)
 

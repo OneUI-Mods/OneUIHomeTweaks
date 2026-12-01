@@ -58,23 +58,28 @@ internal class Android16UnlockWallpaper private constructor(type: Class<*>) {
             from.setFloat(owner, startScale)
             duration.setLong(owner, time)
             interpolator.set(owner, curve)
-            val result = invokeStock()
-            val animator = running.get(owner) as? ValueAnimator
-            if (animator?.isStarted == true && animator.interpolator === curve) {
-                animator.addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) {
-                        animation.removeListener(this)
-                        active.decrementAndGet()
-                    }
-                })
-                handedOff = true
-            }
-            return result
+            return invokeStock()
         } finally {
-            if (from.getFloat(owner) == startScale) from.setFloat(owner, originalStart)
-            if (duration.getLong(owner) == time) duration.setLong(owner, originalDuration)
-            if (interpolator.get(owner) === curve) interpolator.set(owner, originalInterpolator)
-            if (!handedOff) active.decrementAndGet()
+            try {
+                // A new stock request may have replaced these fields while starting the animator.
+                if (interpolator.get(owner) === curve) {
+                    if (from.getFloat(owner) == startScale) from.setFloat(owner, originalStart)
+                    if (duration.getLong(owner) == time) duration.setLong(owner, originalDuration)
+                    interpolator.set(owner, originalInterpolator)
+                }
+                val animator = running.get(owner) as? ValueAnimator
+                if (animator?.isStarted == true && animator.interpolator === curve) {
+                    animator.addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            animation.removeListener(this)
+                            active.decrementAndGet()
+                        }
+                    })
+                    handedOff = true
+                }
+            } finally {
+                if (!handedOff) active.decrementAndGet()
+            }
         }
     }
 
