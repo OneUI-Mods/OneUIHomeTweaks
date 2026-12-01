@@ -77,6 +77,7 @@ class HookEntry : XposedModule() {
     private val folders: FolderHooks = FolderHooks()
     private val unlockMotion = HomeUnlockMotion()
     private var unlockOnly = false
+    private var legacyUnlockProof: Map<String, String?>? = null
     private val iconOverlap = IconOverlapHooks()
     private var initialized: Boolean = false
     private var pendingHomeActivity = WeakReference<Activity>(null)
@@ -114,6 +115,12 @@ class HookEntry : XposedModule() {
     private val reportLauncherStatus = Runnable { reportLauncherStatus() }
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
+        if (HomeUnlockMotion.usesLauncherOnly() &&
+            (param.processName != LAUNCHER || !HomeUnlockMotion.supportsDevice())
+        ) {
+            detach()
+            return
+        }
         ModernHook.attach(this)
         pages.setFreeGridObserver(
             Consumer { view: ViewGroup? ->
@@ -217,7 +224,10 @@ class HookEntry : XposedModule() {
                     }.toTypedArray()
                     save(arrayOf(app, target.classLoader, launcherActivity, pages.stateForReload(),
                         drawer.stateForReload(), subscriptions,
-                        DexRuntimeCache.exportProofs(), healthyDeadline))
+                        DexRuntimeCache.exportProofs(), healthyDeadline,
+                        legacyUnlockProof?.let { proof ->
+                            Bundle().apply { proof.forEach { (key, value) -> putString(key, value) } }
+                        }))
                     launcherRetired = true
                     true
                 } catch (error: Throwable) {
@@ -235,7 +245,12 @@ class HookEntry : XposedModule() {
         check(MainThreadReload.run(launcherMain) {
             launcherRecovery = state
             DexRuntimeCache.importProofs(state.getOrNull(6))
-            check(DexSymbols.canInstallNow(app))
+            if (HomeUnlockMotion.usesLauncherOnly()) {
+                val proof = requireNotNull(state.getOrNull(8) as? Bundle)
+                legacyUnlockProof = proof.keySet().associateWith(proof::getString)
+            } else {
+                check(DexSymbols.canInstallNow(app))
+            }
             val home = (state.getOrNull(2) as? WeakReference<*>)?.get() as? Activity
             pendingHomeActivity = WeakReference(home)
             for (entry in (state.getOrNull(5) as? Array<*>).orEmpty()) {
@@ -307,7 +322,9 @@ class HookEntry : XposedModule() {
         val scope = prepareLauncherScope()
         SystemUiHookScopes.bind(scope) {
             scope.onRetire(::closeLauncher)
-            if (!HookCompatibility.isCurrentSupported() && !isVerifiedAndroid17Target(target.classLoader)) {
+            if (HomeUnlockMotion.usesLauncherOnly() ||
+                (!HookCompatibility.isCurrentSupported() && !isVerifiedAndroid17Target(target.classLoader))
+            ) {
                 if (!installUnlockOnly(app, target.classLoader)) {
                     HostStatus.report(app, "UNSUPPORTED", "Launcher and unlock contracts")
                     return@bind
@@ -327,10 +344,9 @@ class HookEntry : XposedModule() {
     }
 
     private fun installUnlockOnly(app: Application, loader: ClassLoader?): Boolean {
-        if (loader == null || !unlockMotion.install(loader, app.applicationInfo.sourceDir)) return false
+        if (loader == null || !unlockMotion.install(loader, app.applicationInfo.sourceDir, legacyUnlockProof)) return false
         val settingsUri = requireNotNull(ConfigProvider.URI)
-        val configWorker = LauncherWorker("OneUIHomeTweaks")
-        launcherWorker = configWorker
+        val configWorker = launcherWorker ?: LauncherWorker("OneUIHomeTweaks").also { launcherWorker = it }
         fun read() {
             val enabled = runCatching {
                 app.contentResolver.query(settingsUri, null, null, null, null)?.use { cursor ->
@@ -380,6 +396,7 @@ class HookEntry : XposedModule() {
     }
 
     override fun onSystemServerStarting(param: SystemServerStartingParam) {
+        if (HomeUnlockMotion.usesLauncherOnly()) return
         try {
             RecentsFocusServer.install(param.getClassLoader())
         } catch (error: Throwable) {
@@ -400,6 +417,8 @@ class HookEntry : XposedModule() {
     }
 
     private fun handleLoadPackage(p: HookEntry.TargetPackage) {
+        val olderHome = HomeUnlockMotion.usesLauncherOnly()
+        if (olderHome && (p.packageName != LAUNCHER || !HomeUnlockMotion.supportsDevice())) return
         if (
             p.packageName != p.processName ||
                 !Arrays.asList<String?>(*ConfigProvider.HOSTS!!).contains(p.packageName)
@@ -413,7 +432,7 @@ class HookEntry : XposedModule() {
             object : ModernHook.Callback() {
                 override fun beforeHookedMethod(param: ModernHook.Param) {
                     if (
-                        hostAttached ||
+                        hostAttached || olderHome ||
                             (HookEntry.LAUNCHER != p.packageName) ||
                             !HookCompatibility.isCurrentSupported() ||
                                     Process.myUid() / 100000 != 0
@@ -446,6 +465,10 @@ class HookEntry : XposedModule() {
                     if (hostAttached || p.packageName != app!!.getPackageName()) return
                     hostAttached = true
                     context = app
+                    if (olderHome) {
+                        HostStartupGate.whenUnlocked(app) { prepareOlderHome(p, app) }
+                        return
+                    }
                     val prepare: () -> Unit = {
                         DexSymbols.configure(app)
                         val reviewed = HookCompatibility.isCurrentSupported()
@@ -514,6 +537,38 @@ class HookEntry : XposedModule() {
                 }
             },
         )
+    }
+
+    private fun prepareOlderHome(target: TargetPackage, app: Application) {
+        if (Process.myUid() / 100000 != 0) return
+        val guard = CrashGuard.enter(app)
+        if (guard.blocked()) {
+            HostStatus.report(app, "CRASH_GUARD", "Host startup protection is active")
+            return
+        }
+        DexRuntimeCache.configure(app)
+        val worker = LauncherWorker("OneUIHomeTweaks", Process.THREAD_PRIORITY_BACKGROUND)
+        launcherWorker = worker
+        worker.handler.post {
+            val proof = runCatching { HomeUnlockMotion.discover(app.applicationInfo.sourceDir) }
+            launcherMain.post activate@{
+                if (launcherRetired) return@activate
+                legacyUnlockProof = proof.getOrNull()
+                if (!legacyUnlockProof.isNullOrEmpty()) {
+                    runCatching { attachLauncher(target, app) }.onFailure { error ->
+                        log("HOME_UNLOCK_COMPATIBILITY ${error.javaClass.simpleName}")
+                    }
+                }
+                if (initialized) {
+                    scheduleHealthy(guard, SystemClock.uptimeMillis() + 90_000L)
+                } else {
+                    guard.healthy()
+                    HostStatus.report(app, "UNSUPPORTED", "No verified Home unlock contract")
+                    launcherWorker = null
+                    worker.close()
+                }
+            }
+        }
     }
 
     private fun isVerifiedAndroid17Target(loader: ClassLoader?): Boolean =

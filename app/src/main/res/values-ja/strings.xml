@@ -134,6 +134,7 @@
   <string name="diy_avoid_widgets">ウィジェットへのアイコン重ね置きを防ぐ</string>
   <string name="diy_avoid_widgets_note">DIYホームでページを開くと、すでに重なっているアプリアイコンも空きへ移します。収まらないアイコンは大きさを保って別ページに移ります。</string>
   <string name="home_unlock_motion">ロック解除アニメーション</string>
+  <string name="home_unlock_motion_older_note">Android 15・16ではVectorでOne UIホームを対象にしてください。純正の解除アニメーションが一致した場合にホームの演出を適用します。</string>
   <string name="home_unlock_motion_note">解除後、アイコン・ウィジェット・ドックが少しずつ時間差で定位置に収まります。開いていたアプリへは短いフェードで戻ります。</string>
     <string name="home_retention">ホーム画面をメモリに保持</string>
     <string name="recents_retention">アプリ履歴をメモリに保持</string>

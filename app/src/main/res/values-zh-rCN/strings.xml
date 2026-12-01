@@ -134,6 +134,7 @@
   <string name="diy_avoid_widgets">DIY Home 中禁止图标与小组件重叠</string>
   <string name="diy_avoid_widgets_note">打开 DIY 主屏幕页面时，已与小组件重叠的应用图标也会移到空白处。空间不足时，图标会保持原有大小并移到其他页面。</string>
   <string name="home_unlock_motion">解锁动画</string>
+  <string name="home_unlock_motion_older_note">在 Android 15 和 16 上，请在 Vector 中为 One UI 主屏幕启用模块。匹配系统的解锁动画时，主屏幕会应用动画效果。</string>
   <string name="home_unlock_motion_note">解锁后，图标、小组件和程序坞依次回到原位。返回之前的应用时会短暂淡入。</string>
   <string name="home_retention">在内存中保留主屏幕</string>
   <string name="recents_retention">在内存中保留最近任务</string>

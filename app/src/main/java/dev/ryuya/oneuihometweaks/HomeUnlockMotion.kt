@@ -39,11 +39,11 @@ internal class HomeUnlockMotion {
         }
     }
 
-    fun install(loader: ClassLoader, apk: String): Boolean {
+    fun install(loader: ClassLoader, apk: String, proof: Map<String, String?>? = null): Boolean {
         if (!supportsDevice()) return false
         return try {
-            installHooks(loader, apk)
-            wallpaper = HomeUnlockWallpaper.install(loader)
+            installHooks(loader, apk, proof)
+            if (!usesLauncherOnly()) wallpaper = HomeUnlockWallpaper.install(loader)
             // Launcher code is replaced as a whole generation by API 102.
             HookEntry.log("HOME_UNLOCK_MOTION_READY")
             true
@@ -56,11 +56,10 @@ internal class HomeUnlockMotion {
         }
     }
 
-    private fun installHooks(loader: ClassLoader, apk: String) {
+    private fun installHooks(loader: ClassLoader, apk: String, proof: Map<String, String?>?) {
         val known = mapOf("controller" to "v5.t", "start" to "e", "listener" to "v5.q", "root" to "c")
-        val (play, start, rootView) = runCatching { bind(loader, known) }.getOrElse {
-            bind(loader, DexRuntimeCache.query(apk, HomeUnlockDiscovery.RULE, HomeUnlockDiscovery::resolve))
-        }
+        val (play, start, rootView) = if (proof != null) bind(loader, proof)
+            else runCatching { bind(loader, known) }.getOrElse { bind(loader, discover(apk)) }
 
         val startHook = ModernHook.hookMethod(start, object : ModernHook.Callback() {
             override fun beforeHookedMethod(param: ModernHook.Param) {
@@ -68,12 +67,18 @@ internal class HomeUnlockMotion {
                 val animator = param.args[0] as? ValueAnimator ?: return
                 if (!ValueAnimator.areAnimatorsEnabled()) return
                 val root = rootView.get(param.thisObject) as? View ?: return
-                val selection = pending.remove(root) ?: return
-                if (!eligible(root) || animator.duration != selection.duration ||
-                    SystemClock.uptimeMillis() > selection.expires
-                ) return
-
-                val generation = selection.generation
+                if (!eligible(root)) return
+                val generation = if (play == null) {
+                    // This stock path creates the animator inside a coroutine after its unlock checks.
+                    if (animator.duration != SAMSUNG_DURATION || animator.startDelay < 0L) return
+                    UnlockLogicRuntime.capture().also {
+                        animator.duration = it.duration(UnlockLogicV1.HOME, 100L..850L)
+                    }
+                } else {
+                    val selection = pending.remove(root) ?: return
+                    if (animator.duration != selection.duration || SystemClock.uptimeMillis() > selection.expires) return
+                    selection.generation
+                }
                 active?.finish()
                 animator.interpolator = android.animation.TimeInterpolator { progress ->
                     generation.call { it.homeOpacity(progress).validFraction() }
@@ -90,6 +95,7 @@ internal class HomeUnlockMotion {
                 }
             }
         })
+        if (play == null) return
         try {
             ModernHook.hookMethod(play, object : ModernHook.Callback() {
                 override fun beforeHookedMethod(param: ModernHook.Param) {
@@ -110,7 +116,7 @@ internal class HomeUnlockMotion {
     }
 
     private data class Bindings(
-        val play: java.lang.reflect.Method,
+        val play: java.lang.reflect.Method?,
         val start: java.lang.reflect.Method,
         val root: java.lang.reflect.Field,
     )
@@ -123,13 +129,14 @@ internal class HomeUnlockMotion {
         check(AnimatorListenerAdapter::class.java.isAssignableFrom(listener))
         val root = listener.getDeclaredField(checkNotNull(names["root"])).apply { isAccessible = true }
         check(root.type == View::class.java && !Modifier.isStatic(root.modifiers))
-        val play = controller.getDeclaredMethod(
-            checkNotNull(names["start"]), View::class.java, Long::class.javaPrimitiveType, Long::class.javaPrimitiveType,
-        )
+        check(names.containsKey("start"))
+        val play = names["start"]?.let {
+            controller.getDeclaredMethod(it, View::class.java, Long::class.javaPrimitiveType, Long::class.javaPrimitiveType)
+        }
         val start = listener.getDeclaredMethod(
             "onAnimationStart", Animator::class.java, Boolean::class.javaPrimitiveType,
         )
-        check(listOf(play, start).all { it.returnType == Void.TYPE && !Modifier.isStatic(it.modifiers) })
+        check(listOfNotNull(play, start).all { it.returnType == Void.TYPE && !Modifier.isStatic(it.modifiers) })
         return Bindings(play, start, root)
     }
 
@@ -141,7 +148,12 @@ internal class HomeUnlockMotion {
         const val DEFAULT_ENABLED = true
         private const val SAMSUNG_DURATION = 200L
 
+        fun discover(apk: String): Map<String, String?> =
+            DexRuntimeCache.query(apk, HomeUnlockDiscovery.RULE, HomeUnlockDiscovery::resolve)
+
+        fun usesLauncherOnly(): Boolean = Build.VERSION.SDK_INT in 35..36
+
         fun supportsDevice(): Boolean =
-            Build.VERSION.SDK_INT == 37 && Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+            Build.VERSION.SDK_INT in 35..37 && Build.MANUFACTURER.equals("samsung", ignoreCase = true)
     }
 }

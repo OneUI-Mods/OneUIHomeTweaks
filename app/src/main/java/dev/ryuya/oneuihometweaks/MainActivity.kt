@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewStub
 import android.widget.ArrayAdapter
 import android.widget.LinearLayout
@@ -22,6 +23,7 @@ import androidx.core.os.LocaleListCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.children
 import androidx.core.view.doOnLayout
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
@@ -116,15 +118,18 @@ class MainActivity : AppCompatActivity() {
         if (prefs.contains("recents_portrait")) prefs.edit().remove("recents_portrait").apply()
         scrollPositions = state?.getIntArray(SCROLL_POSITIONS)?.takeIf { it.size == pages.size } ?: scrollPositions
         gridSave = GridSaveUi(this, root)
-        bindSwitch(root, R.id.master, "enabled", updateFocus = true)
+        val olderHome = HomeUnlockMotion.usesLauncherOnly()
+        bindSwitch(root, R.id.master, "enabled", updateFocus = !olderHome)
 
         val navigation = requireViewById<BottomNavigationView>(R.id.navigation)
+        if (olderHome) navigation.menu.findItem(Tab.APPEARANCE.item).isVisible = false
         navigation.setOnItemSelectedListener { item ->
             val tab = Tab.entries.firstOrNull { it.item == item.itemId } ?: return@setOnItemSelectedListener false
             showPage(tab)
             true
         }
-        val selected = Tab.entries[prefs.getInt("selected_tab", 0).coerceIn(Tab.entries.indices)]
+        val saved = Tab.entries[prefs.getInt("selected_tab", 0).coerceIn(Tab.entries.indices)]
+        val selected = if (olderHome && saved == Tab.APPEARANCE) Tab.HOME else saved
         navigation.selectedItemId = selected.item
         if (currentTab == null) showPage(selected)
         contentResolver.registerContentObserver(ConfigProvider.STATUS_URI!!, false, reports)
@@ -153,6 +158,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindHome(page: View) {
+        if (HomeUnlockMotion.usesLauncherOnly()) {
+            val card = page.requireViewById<View>(R.id.home_unlock_motion_card)
+            (card.parent as ViewGroup).children.forEach { child ->
+                child.visibility = if (child === card || child.id == R.id.home_heading) View.VISIBLE else View.GONE
+            }
+            val control = page.requireViewById<MaterialSwitch>(R.id.home_unlock_motion)
+            control.isEnabled = HomeUnlockMotion.supportsDevice()
+            bindSwitch(page, R.id.home_unlock_motion, HomeUnlockMotion.KEY, HomeUnlockMotion.DEFAULT_ENABLED)
+            page.requireViewById<TextView>(R.id.home_unlock_motion_note).setText(R.string.home_unlock_motion_older_note)
+            return
+        }
         val preview = page.requireViewById<HomeAppearancePreview>(R.id.appearance_preview)
         preview.labelMode = bindMode(page, R.id.label_mode, "label", ColorPolicy.LOCAL,
             R.string.mode_auto, R.string.mode_black, R.string.mode_white, R.string.mode_off, R.string.mode_local,

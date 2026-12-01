@@ -1,6 +1,8 @@
 # One UI Home Tweaks
 
-Installation requires Android 17 (API 37) or later.
+Installation requires Android 15 (API 35) or later.
+
+Android 15 and 16 Galaxy devices can try the post-unlock animation on compatible One UI Home builds. Enable the module for One UI Home in Vector. Wallpaper, SystemUI, and other Home features require Android 17.
 
 [日本語](README.md) · English
 
