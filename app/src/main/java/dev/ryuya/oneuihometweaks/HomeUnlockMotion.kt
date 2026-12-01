@@ -18,15 +18,16 @@ internal class HomeUnlockMotion {
         val generation: UnlockLogicRuntime.Generation, val duration: Long, val expires: Long,
     )
     private val pending = WeakHashMap<View, Pending>()
-    private var enabled = false
+    @Volatile private var enabled = false
     private var active: HomeUnlockReveal? = null
     private var wallpaper: HomeUnlockWallpaper? = null
+    private var stockWallpaper: Android16UnlockWallpaper? = null
     private var reported = false
 
     internal fun idleForHotReload(): Boolean {
         val now = SystemClock.uptimeMillis()
         pending.values.removeAll { it.expires <= now }
-        return active == null && pending.isEmpty()
+        return active == null && pending.isEmpty() && stockWallpaper?.idle() != false
     }
 
     fun configure(value: Boolean) {
@@ -43,7 +44,10 @@ internal class HomeUnlockMotion {
         if (!supportsDevice()) return false
         return try {
             installHooks(loader, apk, proof)
-            if (!usesLauncherOnly()) wallpaper = HomeUnlockWallpaper.install(loader)
+            when (Build.VERSION.SDK_INT) {
+                36 -> stockWallpaper = Android16UnlockWallpaper.install(loader) { enabled }
+                37 -> wallpaper = HomeUnlockWallpaper.install(loader)
+            }
             // Launcher code is replaced as a whole generation by API 102.
             HookEntry.log("HOME_UNLOCK_MOTION_READY")
             true
