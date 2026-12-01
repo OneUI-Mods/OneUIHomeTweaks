@@ -204,7 +204,7 @@ class HookEntry : XposedModule() {
                 else if (!SystemUiHookScopes.tryRetire { save(state) } && !launcherRetired) return@retire false
                 launcherRetired = true
                 launcherRecovery = null
-                DexSymbols.detachObserver()
+                DexSymbols.cancelPendingPreparation()
                 return@retire true
             }
             if (!homeLabels.idleForHotReload() || !liveRecents.idleForHotReload() ||
@@ -286,10 +286,8 @@ class HookEntry : XposedModule() {
             SystemUiHookScopes.bind(scope) {
                 attachLauncher(target, app)
                 check(initialized && !failed) { "Launcher hooks did not attach" }
-                if (!unlockOnly) {
-                    pages.restoreObservations(state.getOrNull(3))
-                    drawer.reconnect(state.getOrNull(4))
-                }
+                pages.restoreObservations(state.getOrNull(3))
+                if (!unlockOnly) drawer.reconnect(state.getOrNull(4))
                 if (guard != null) scheduleHealthy(guard, deadline)
             }
         } catch (error: Throwable) {
@@ -335,20 +333,23 @@ class HookEntry : XposedModule() {
     }
 
     private fun attachLauncher(target: TargetPackage, app: Application) {
+        // Partial launcher support must still hand off to the next APK.
+        context = app
         val scope = prepareLauncherScope()
         SystemUiHookScopes.bind(scope) {
             scope.onRetire(::closeLauncher)
             if (HomeUnlockMotion.usesLauncherOnly() ||
                 (!HookCompatibility.isCurrentSupported() && !isVerifiedAndroid17Target(target.classLoader))
             ) {
-                if (!installUnlockOnly(app, target.classLoader)) {
-                    HostStatus.report(app, "UNSUPPORTED", "Launcher and unlock contracts")
+                val detail = installLimitedLauncher(app, target.classLoader)
+                if (detail == null) {
+                    HostStatus.report(app, "UNSUPPORTED", "Launcher, wallpaper and unlock contracts")
                     return@bind
                 }
                 unlockOnly = true
                 initialized = true
                 launcherPackage = target
-                HostStatus.report(app, "LIMITED", "Home unlock animation")
+                HostStatus.reportFeature(app, null, "LIMITED", detail, BuildConfig.VERSION_CODE)
                 return@bind
             }
             if (BuildConfig.LAUNCHER_PERF_TRACE) LauncherPerformanceTrace.install(target.classLoader)
@@ -359,20 +360,41 @@ class HookEntry : XposedModule() {
         }
     }
 
-    private fun installUnlockOnly(app: Application, loader: ClassLoader?): Boolean {
-        if (loader == null || !unlockMotion.install(loader, app.applicationInfo.sourceDir, legacyUnlockProof)) return false
+    private fun installLimitedLauncher(app: Application, loader: ClassLoader?): String? {
+        if (loader == null) return null
+        val unlockReady = unlockMotion.install(loader, app.applicationInfo.sourceDir, legacyUnlockProof)
+        val pagesReady = Build.VERSION.SDK_INT == 37 && try {
+            pages.installForApk(app.applicationInfo.sourceDir, loader)
+            pendingHomeActivity.get()?.let(pages::setHomeWindow)
+            true
+        } catch (error: Exception) {
+            log("PAGE_UNSUPPORTED ${error.javaClass.simpleName}: ${error.message}")
+            false
+        } catch (error: LinkageError) {
+            log("PAGE_UNSUPPORTED ${error.javaClass.simpleName}: ${error.message}")
+            false
+        }
+        if (!unlockReady && !pagesReady) return null
         val settingsUri = requireNotNull(ConfigProvider.URI)
         val configWorker = launcherWorker ?: LauncherWorker("OneUIHomeTweaks").also { launcherWorker = it }
+        val wallpaper = if (pagesReady) WallpaperManager.getInstance(app) else null
         fun read() {
-            val enabled = runCatching {
-                app.contentResolver.query(settingsUri, null, null, null, null)?.use { cursor ->
-                    cursor.moveToFirst() &&
-                        cursor.getInt(cursor.getColumnIndexOrThrow("enabled")) != 0 &&
-                        cursor.getInt(cursor.getColumnIndexOrThrow(HomeUnlockMotion.KEY)) != 0
-                } == true
-            }.getOrDefault(false)
+            var unlock = false
+            var pageOffsets = false
+            runCatching {
+                app.contentResolver.query(settingsUri, null, null, null, null)?.use { settings ->
+                    fun enabled(key: String) = settings.getInt(settings.getColumnIndexOrThrow(key)) != 0
+                    if (settings.moveToFirst() && enabled("enabled")) {
+                        unlock = unlockReady && enabled(HomeUnlockMotion.KEY)
+                        pageOffsets = pagesReady && enabled("home_enabled") && enabled("pages")
+                    }
+                }
+                if (pageOffsets) pageOffsets = wallpaper?.wallpaperInfo != null
+            }.onFailure { pageOffsets = false }
             launcherMain.post {
-                if (!launcherRetired) unlockMotion.configure(enabled)
+                if (launcherRetired) return@post
+                unlockMotion.configure(unlock)
+                pages.setEnabled(pageOffsets)
             }
         }
         val observer = object : ContentObserver(configWorker.handler) {
@@ -383,7 +405,21 @@ class HookEntry : XposedModule() {
             configWorker.handler.post(::read)
         }
         ModernHook.onGenerationRetired { app.contentResolver.unregisterContentObserver(observer) }
-        return true
+        if (pagesReady) {
+            val wallpaperListener = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    configWorker.handler.post(::read)
+                }
+            }
+            ModernHook.afterGenerationActivation {
+                app.registerReceiver(wallpaperListener, IntentFilter(Intent.ACTION_WALLPAPER_CHANGED), Context.RECEIVER_NOT_EXPORTED)
+            }
+            ModernHook.onGenerationRetired { app.unregisterReceiver(wallpaperListener) }
+        }
+        return listOfNotNull(
+            "Home unlock animation".takeIf { unlockReady },
+            "live wallpaper pages".takeIf { pagesReady },
+        ).joinToString()
     }
 
     private fun closeLauncher() {
@@ -408,7 +444,7 @@ class HookEntry : XposedModule() {
         for (cleanup in retire) runCatching(cleanup).onFailure {
             log("LAUNCHER_RETIRE ${it.javaClass.simpleName}: ${it.message}")
         }
-        DexSymbols.detachObserver()
+        DexSymbols.cancelPendingPreparation()
     }
 
     override fun onSystemServerStarting(param: SystemServerStartingParam) {
@@ -826,7 +862,7 @@ class HookEntry : XposedModule() {
             )
             if (!earlyPages)
                 try {
-                    pages.install(p.classLoader)
+                    pages.installForApk(p.appInfo.sourceDir, p.classLoader)
                 } catch (t: Throwable) {
                     HookEntry.log("PAGE_UNSUPPORTED " + t)
                 }
@@ -1214,7 +1250,7 @@ class HookEntry : XposedModule() {
             val tracing = Trace.isEnabled()
             if (tracing) Trace.beginSection("OneUI launcher status report")
             try {
-                HostStatus.report(host, state, detail)
+                HostStatus.reportFeature(host, null, state, detail, BuildConfig.VERSION_CODE)
             } finally {
                 if (tracing) Trace.endSection()
             }

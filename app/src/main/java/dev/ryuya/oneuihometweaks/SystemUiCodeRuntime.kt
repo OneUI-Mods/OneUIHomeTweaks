@@ -55,7 +55,7 @@ internal object SystemUiCodeRuntime {
             if (app == null || loader == null) {
                 val state = reconnectState ?: return@handOff false
                 save(state)
-                DexSymbols.detachObserver()
+                DexSymbols.cancelPendingPreparation()
                 reconnectState = null
                 return@handOff true
             }
@@ -68,7 +68,7 @@ internal object SystemUiCodeRuntime {
                     markHealthy?.let(main::removeCallbacks)
                     markHealthy = null
                     healthDeadline = 0L
-                    DexSymbols.detachObserver()
+                    DexSymbols.cancelPendingPreparation()
                     host = null
                     hostLoader = null
                 }

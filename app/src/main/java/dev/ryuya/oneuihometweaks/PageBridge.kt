@@ -26,6 +26,10 @@ import kotlin.math.round
 
 /* Sends standard launcher offsets; never synthesizes swipe gestures in the wallpaper. */
 class PageBridge {
+    companion object {
+        private const val WORKSPACE = "com.honeyspace.ui.honeypots.workspace.presentation.WorkspaceFastRecyclerView"
+    }
+
     @Volatile private var enabled: Boolean = false
     private var last: WeakReference<ViewGroup?> = WeakReference<ViewGroup?>(null)
     private var pendingView: WeakReference<ViewGroup?>? = null
@@ -38,6 +42,7 @@ class PageBridge {
     }
     private var pagePositions = IntArray(0)
     private var failed: Boolean = false
+    private var pageHooksInstalled = false
     private var scrollForPage: Method? = null
     private var cellType: Method? = null
     private var spaceInfo: Method? = null
@@ -77,12 +82,21 @@ class PageBridge {
         }
     }
 
+    internal fun installForApk(apk: String?, loader: ClassLoader?) {
+        if (!DexEvidence.workspaceVerified) {
+            val workspace = DexSymbols.findClass(WORKSPACE, false, loader)
+            DexEvidence.verifyScrollContract(apk, workspace.name)
+            DexEvidence.workspaceVerified = true
+        }
+        install(loader)
+    }
+
     @Throws(Exception::class)
     fun install(loader: ClassLoader?) {
         check(DexEvidence.workspaceVerified) { "Workspace scroll DEX evidence absent" }
         val workspace =
             DexSymbols.findClass(
-                "com.honeyspace.ui.honeypots.workspace.presentation.WorkspaceFastRecyclerView",
+                WORKSPACE,
                 false,
                 loader,
             )
@@ -98,6 +112,14 @@ class PageBridge {
         visibleCount = workspace.compatibleMethod("getVisibleCount")
         currentState = workspace.compatibleDeclaredMethod("getCurrentState")
         currentState!!.setAccessible(true)
+        val base = DexSymbols.findClass("com.honeyspace.ui.common.FastRecyclerView", false, loader)
+        // Verified caller contains the actual virtual scroll callback; undo possible ART inlining.
+        for (method in base.getDeclaredMethods()) check(
+            !("swipeScrollToWithOverScroll" == method.compatibleName() &&
+                !ModernHook.deoptimize(method))
+        ) {
+            "Failed to deoptimize workspace scroll caller"
+        }
         val events: ModernHook.Callback =
             object : ModernHook.Callback() {
                 override fun afterHookedMethod(p: ModernHook.Param) {
@@ -192,7 +214,18 @@ class PageBridge {
             for (h in installed) h!!.unhook()
             throw t
         }
-        val base = DexSymbols.findClass("com.honeyspace.ui.common.FastRecyclerView", false, loader)
+        pageHooksInstalled = true
+        try {
+            installHomeUp(loader)
+        } catch (error: Exception) {
+            HookEntry.log("PAGE_HOME_UP_UNAVAILABLE $error")
+        } catch (error: LinkageError) {
+            HookEntry.log("PAGE_HOME_UP_UNAVAILABLE $error")
+        }
+        HookEntry.log("PAGE_HOOK_READY standard offsets")
+    }
+
+    private fun installHomeUp(loader: ClassLoader?) {
         val plugin =
             DexSymbols.findClass("com.honeyspace.common.plugin.PluginContextWrapper", false, loader)
         ModernHook.hookAllConstructors(
@@ -267,16 +300,7 @@ class PageBridge {
                 }
             },
         )
-        // Verified caller contains the actual virtual scroll callback; undo possible ART inlining.
-        for (method in base.getDeclaredMethods()) check(
-            !("swipeScrollToWithOverScroll" == method.compatibleName() &&
-                !ModernHook.deoptimize(method))
-        ) {
-            "Failed to deoptimize workspace scroll caller"
-        }
-        HookEntry.log(
-            "PAGE_HOOK_READY standard offsets; includes dynamically loaded Home Up discovery"
-        )
+        HookEntry.log("PAGE_HOME_UP_READY")
     }
 
     @Throws(Exception::class)
@@ -370,6 +394,7 @@ class PageBridge {
         arrayOf(last, freeGrid?.last ?: WeakReference(null))
 
     internal fun restoreObservations(saved: Any?) {
+        if (!pageHooksInstalled) return
         val state = saved as? Array<*> ?: return
         fun view(index: Int) = (state.getOrNull(index) as? WeakReference<*>)?.get() as? ViewGroup
         view(0)?.takeIf(ViewGroup::isAttachedToWindow)?.let(::request)
