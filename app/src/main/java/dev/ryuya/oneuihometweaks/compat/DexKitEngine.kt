@@ -59,13 +59,24 @@ object DexKitEngine {
                     matchesNamedClass(seed, namedClasses[seed.getString("name")], ::namedType)
                 })
             val classes = linkedMapOf<String, ClassData?>()
+            val namedProof = mutableSetOf<String>()
+            val allowSeparateProof = profile.optString("package") == "com.sec.android.app.launcher"
             for (i in 0 until seeds.length()) {
                 val seed = seeds.getJSONObject(i)
                 val original = seed.getString("name")
                 val anchors = seed.strings("anchors")
+                val named = namedClasses[original]
                 val found =
-                    if (exact) namedClasses[original] ?: bridge.getClassData(original)
-                    else if (anchors.size >= 2) {
+                    if (exact) named ?: bridge.getClassData(original)
+                    else if (
+                        allowSeparateProof && named?.name == original &&
+                        hasNamedEvidence(seed, original) && matchesNamedClass(seed, named) { it }
+                    ) {
+                        // Changes in one part of the launcher do not invalidate a separate class's
+                        // documented name and complete set of member signatures.
+                        namedProof += original
+                        named
+                    } else if (anchors.size >= 2) {
                         bridge.findClass { matcher { usingStrings(anchors) } }.singleOrNull()
                     } else null
                 classes[original] = found
@@ -168,6 +179,7 @@ object DexKitEngine {
                         .filter { it.size > 1 }
                 for (group in collisions) for (entry in group) {
                     classes[entry.key] = null
+                    namedProof.remove(entry.key)
                     output["C:${entry.key}"] = null
                 }
             }
@@ -179,6 +191,7 @@ object DexKitEngine {
                 val seed = seeds.getJSONObject(i)
                 val original = seed.getString("name")
                 val found = classes[original]
+                val matchNames = exact || original in namedProof
                 val methods = seed.getJSONArray("methods")
                 val matched = allMatched
                 for (j in 0 until methods.length()) {
@@ -199,7 +212,7 @@ object DexKitEngine {
                                     Modifier.isStatic(candidate.modifiers) ==
                                         method.getBoolean("static") &&
                                     when {
-                                        exact -> candidate.name == oldName
+                                        matchNames -> candidate.name == oldName
                                         anchors.isNotEmpty() ->
                                             candidate.usingStrings.containsAll(anchors)
                                         stableName(oldName) -> candidate.name == oldName
@@ -219,7 +232,9 @@ object DexKitEngine {
             }
             for (i in 0 until seeds.length()) {
                 val seed = seeds.getJSONObject(i)
-                val found = classes[seed.getString("name")]
+                val original = seed.getString("name")
+                val found = classes[original]
+                val matchNames = exact || original in namedProof
                 val fields = seed.getJSONArray("fields")
                 for (j in 0 until fields.length()) {
                     val field = fields.getJSONObject(j)
@@ -237,7 +252,8 @@ object DexKitEngine {
                                 candidate.typeName == type &&
                                     Modifier.isStatic(candidate.modifiers) ==
                                         field.getBoolean("static") &&
-                                    if (exact || stableName(oldName)) candidate.name == oldName
+                                    if (matchNames || stableName(oldName))
+                                        candidate.name == oldName
                                     else
                                         (readers.isNotEmpty() || writers.isNotEmpty()) &&
                                             candidate.readers
@@ -254,6 +270,25 @@ object DexKitEngine {
             output
         }
     }
+
+    private fun hasNamedEvidence(seed: JSONObject, name: String): Boolean {
+        if (!name.startsWith("com.") && !name.startsWith("androidx.")) return false
+        if (!stableName(name.substringAfterLast('.').substringAfterLast('$'))) return false
+        val names = mutableSetOf<String>()
+        for (kind in listOf("methods", "fields")) {
+            val members = seed.getJSONArray(kind)
+            for (index in 0 until members.length()) {
+                val member = members.getJSONObject(index).getString("name")
+                if (member !in objectMethods && stableName(member)) {
+                    names += member
+                    if (names.size == 2) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private val objectMethods = setOf("equals", "hashCode", "toString", "clone", "finalize")
 
     private fun matchesNamedClass(seed: JSONObject, candidate: ClassData?, mappedType: (String) -> String): Boolean {
         if (candidate == null) return false
