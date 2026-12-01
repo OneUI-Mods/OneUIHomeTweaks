@@ -204,6 +204,7 @@ class HookEntry : XposedModule() {
                 else if (!SystemUiHookScopes.tryRetire { save(state) } && !launcherRetired) return@retire false
                 launcherRetired = true
                 launcherRecovery = null
+                DexSymbols.detachObserver()
                 return@retire true
             }
             if (!homeLabels.idleForHotReload() || !liveRecents.idleForHotReload() ||
@@ -240,54 +241,69 @@ class HookEntry : XposedModule() {
 
     private fun resumeLauncher(state: Array<*>, discardPrevious: () -> Unit) {
         val app = requireNotNull(state.getOrNull(0) as? Application)
-        val loader = requireNotNull(state.getOrNull(1) as? ClassLoader)
         check(app.packageName == LAUNCHER && HostStartupGate.unlocked(app))
         check(MainThreadReload.run(launcherMain) {
             launcherRecovery = state
-            DexRuntimeCache.importProofs(state.getOrNull(6))
             if (HomeUnlockMotion.usesLauncherOnly()) {
-                val proof = requireNotNull(state.getOrNull(8) as? Bundle)
-                legacyUnlockProof = proof.keySet().associateWith(proof::getString)
+                resumePreparedLauncher(app, state, discardPrevious)
             } else {
-                check(DexSymbols.canInstallNow(app))
-            }
-            val home = (state.getOrNull(2) as? WeakReference<*>)?.get() as? Activity
-            pendingHomeActivity = WeakReference(home)
-            for (entry in (state.getOrNull(5) as? Array<*>).orEmpty()) {
-                val values = entry as? Array<*> ?: continue
-                val key = values.getOrNull(0) as? String ?: continue
-                val watcher = (values.getOrNull(1) as? WeakReference<*>)?.get() as? ContentObserver
-                if (watcher != null) observers.add(Observed(key, watcher))
-            }
-            val scope = prepareLauncherScope()
-            val target = TargetPackage(LAUNCHER, LAUNCHER, app.applicationInfo, loader)
-            val deadline = state.getOrNull(7) as? Long ?: 0L
-            val guard = if (deadline > 0) CrashGuard.resume(app) else null
-            check(guard?.blocked() != true)
-            try {
-                SystemUiHookScopes.bind(scope) {
-                    attachLauncher(target, app)
-                    check(initialized && !failed) { "Launcher hooks did not attach" }
-                    if (!unlockOnly) {
-                        pages.restoreObservations(state.getOrNull(3))
-                        drawer.reconnect(state.getOrNull(4))
+                DexSymbols.whenDiscovered(app) {
+                    if (launcherRecovery !== state) return@whenDiscovered
+                    try {
+                        resumePreparedLauncher(app, state, discardPrevious)
+                    } catch (error: Exception) {
+                        log("LAUNCHER_HOT_RELOAD_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}")
+                    } catch (error: LinkageError) {
+                        log("LAUNCHER_HOT_RELOAD_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}")
                     }
-                    if (guard != null) scheduleHealthy(guard, deadline)
                 }
-            } catch (error: Throwable) {
-                SystemUiHookScopes.tryRetire {}
-                launcherPackage = null
-                launcherWorker = null
-                launcherScope = null
-                throw error
             }
-            discardPrevious()
-            launcherRecovery = null
-            log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
-                "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
-            if (BuildConfig.HEAP_DUMP_AFTER_RELOAD) dumpHeapAfterReload(app)
             true
         }) { "Launcher main thread was unavailable" }
+    }
+
+    private fun resumePreparedLauncher(app: Application, state: Array<*>, discardPrevious: () -> Unit) {
+        val loader = app.classLoader
+        DexRuntimeCache.importProofs(state.getOrNull(6))
+        if (HomeUnlockMotion.usesLauncherOnly()) {
+            val proof = requireNotNull(state.getOrNull(8) as? Bundle)
+            legacyUnlockProof = proof.keySet().associateWith(proof::getString)
+        }
+        val home = (state.getOrNull(2) as? WeakReference<*>)?.get() as? Activity
+        pendingHomeActivity = WeakReference(home)
+        for (entry in (state.getOrNull(5) as? Array<*>).orEmpty()) {
+            val values = entry as? Array<*> ?: continue
+            val key = values.getOrNull(0) as? String ?: continue
+            val watcher = (values.getOrNull(1) as? WeakReference<*>)?.get() as? ContentObserver
+            if (watcher != null) observers.add(Observed(key, watcher))
+        }
+        val scope = prepareLauncherScope()
+        val target = TargetPackage(LAUNCHER, LAUNCHER, app.applicationInfo, loader)
+        val deadline = state.getOrNull(7) as? Long ?: 0L
+        val guard = if (deadline > 0) CrashGuard.resume(app) else null
+        check(guard?.blocked() != true)
+        try {
+            SystemUiHookScopes.bind(scope) {
+                attachLauncher(target, app)
+                check(initialized && !failed) { "Launcher hooks did not attach" }
+                if (!unlockOnly) {
+                    pages.restoreObservations(state.getOrNull(3))
+                    drawer.reconnect(state.getOrNull(4))
+                }
+                if (guard != null) scheduleHealthy(guard, deadline)
+            }
+        } catch (error: Throwable) {
+            SystemUiHookScopes.tryRetire {}
+            launcherPackage = null
+            launcherWorker = null
+            launcherScope = null
+            throw error
+        }
+        discardPrevious()
+        launcherRecovery = null
+        log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
+            "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
+        if (BuildConfig.HEAP_DUMP_AFTER_RELOAD) dumpHeapAfterReload(app)
     }
 
     /** Development builds only: records what still reaches retired generations once they are idle. */

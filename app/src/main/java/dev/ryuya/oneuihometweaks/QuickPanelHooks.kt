@@ -183,7 +183,7 @@ class QuickPanelHooks {
         val value: String = state + ":" + detail
         if (value == lastReport) return
         lastReport = value
-        HostStatus.reportFeature(context, "quick_panel", state, detail)
+        HostStatus.reportFeature(context, "quick_panel", state, detail, BuildConfig.VERSION_CODE)
     }
 
     fun stopLegacy(error: Throwable?) {
@@ -212,7 +212,7 @@ class QuickPanelHooks {
                     )
                         "UNSUPPORTED"
                     else "ERROR",
-                    "Quick Panel stopped: " + error.javaClass.getSimpleName(),
+                    "Quick Panel stopped: ${error.javaClass.simpleName}: ${error.message.orEmpty()}",
                 )
             }
         )

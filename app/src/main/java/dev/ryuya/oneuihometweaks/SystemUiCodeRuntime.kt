@@ -78,23 +78,26 @@ internal object SystemUiCodeRuntime {
 
     fun resume(state: Array<*>, finished: () -> Unit) {
         val app = requireNotNull(state.getOrNull(0) as? Application)
-        val loader = requireNotNull(state.getOrNull(1) as? ClassLoader)
         check(app.packageName == "com.android.systemui" && HostStartupGate.unlocked(app))
-        reconnectState = state
         check(MainThreadReload.run(main) {
             check(host == null)
-            SystemUiLiveObjects.importState(state.getOrNull(2))
-            DexRuntimeCache.importProofs(state.getOrNull(3))
-            check(DexSymbols.canInstallNow(app)) { "SystemUI discovery is still preparing" }
-            val deadline = state.getOrNull(4) as? Long ?: 0L
-            val guard = if (deadline > 0) CrashGuard.resume(app) else null
-            start(app, loader, guard, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
-            reconnectState = null
-            finished()
-            HookEntry.log(
-                "ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
-                    "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}"
-            )
+            reconnectState = state
+            DexSymbols.whenDiscovered(app) {
+                if (reconnectState !== state) return@whenDiscovered
+                reportFailure {
+                    SystemUiLiveObjects.importState(state.getOrNull(2))
+                    DexRuntimeCache.importProofs(state.getOrNull(3))
+                    val deadline = state.getOrNull(4) as? Long ?: 0L
+                    val guard = if (deadline > 0) CrashGuard.resume(app) else null
+                    start(app, app.classLoader, guard, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+                    reconnectState = null
+                    finished()
+                    HookEntry.log(
+                        "ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
+                            "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}"
+                    )
+                }
+            }
             true
         }) { "SystemUI main thread was unavailable for hook setup" }
     }
