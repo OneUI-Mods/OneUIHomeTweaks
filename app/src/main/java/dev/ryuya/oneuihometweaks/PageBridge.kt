@@ -16,6 +16,7 @@ import dev.ryuya.oneuihometweaks.compat.compatibleMethod
 import dev.ryuya.oneuihometweaks.compat.compatibleName
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.ArrayList
 import java.util.function.Consumer
 import kotlin.concurrent.Volatile
@@ -114,12 +115,11 @@ class PageBridge {
         currentState!!.setAccessible(true)
         val base = DexSymbols.findClass("com.honeyspace.ui.common.FastRecyclerView", false, loader)
         // Verified caller contains the actual virtual scroll callback; undo possible ART inlining.
-        for (method in base.getDeclaredMethods()) check(
-            !("swipeScrollToWithOverScroll" == method.compatibleName() &&
-                !ModernHook.deoptimize(method))
-        ) {
-            "Failed to deoptimize workspace scroll caller"
+        val scrollCaller = base.compatibleDeclaredMethod("swipeScrollToWithOverScroll", Int::class.javaPrimitiveType)
+        check(scrollCaller.returnType == Void.TYPE && !Modifier.isStatic(scrollCaller.modifiers)) {
+            "Workspace scroll caller signature changed"
         }
+        check(ModernHook.deoptimize(scrollCaller)) { "Failed to deoptimize workspace scroll caller" }
         val events: ModernHook.Callback =
             object : ModernHook.Callback() {
                 override fun afterHookedMethod(p: ModernHook.Param) {
