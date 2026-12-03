@@ -22,7 +22,7 @@ def run(*args, capture=False):
 def validate(apk, tools):
     badging = run(tools / "aapt2", "dump", "badging", apk, capture=True).stdout
     if (
-        "package: name='dev.ryuya.oneuihometweaks'" not in badging
+        "package: name='net.ryuya_dev.oneuihometweaks'" not in badging
         or "application-debuggable" in badging
     ):
         raise RuntimeError("Unexpected or debuggable APK")
@@ -30,7 +30,7 @@ def validate(apk, tools):
         tools / "aapt2", "dump", "xmltree", apk, "--file", "AndroidManifest.xml", capture=True
     ).stdout
     if ("io.github.libxposed.service.XposedProvider" not in manifest
-            or "dev.ryuya.oneuihometweaks.XposedService" not in manifest):
+            or "net.ryuya_dev.oneuihometweaks.XposedService" not in manifest):
         raise RuntimeError("Missing official API 102 app-side Binder provider")
 
     if any(
@@ -45,7 +45,7 @@ def validate(apk, tools):
             raise RuntimeError("API 102 metadata missing")
         if (
             archive.read(prefix + "java_init.list").decode().strip()
-            != "dev.ryuya.oneuihometweaks.HookEntry"
+            != "net.ryuya_dev.oneuihometweaks.HookEntry"
         ):
             raise RuntimeError("Unexpected module entry")
         scopes = set(archive.read(prefix + "scope.list").decode().split())

@@ -12,7 +12,7 @@ JDK 27とAndroid SDK 37を用意し、Android Studioでプロジェクトを開�
 ./gradlew :app:assembleRelease :app:testDebugUnitTest :app:lintRelease
 ```
 
-Gradle Wrapperを同梱しています。独自コードのパッケージ名とapplication IDは `dev.ryuya.oneuihometweaks` です。
+Gradle Wrapperを同梱しています。独自コードのパッケージ名とapplication IDは `net.ryuya_dev.oneuihometweaks` です。
 
 モジュールは`io.github.libxposed:api:102.0.0`をcompile-onlyで使用します。エントリ、固定スコープ、API要件は`app/src/main/resources/META-INF/xposed/`で登録し、legacy API 82のjarや`assets/xposed_init`は使用しません。
 
@@ -137,7 +137,7 @@ Android 16の従来のTaskリストと、SamsungのShellグループ取得を独
 
 ## 解除アニメーションの実装差し替え
 
-対応するGalaxyで、One UIホームとSystemUIが読み込む解除アニメーションの実装は `app/src/main/java/dev/ryuya/oneuihometweaks/unlocklogic/SignedUnlockLogic.kt` にあります。補助クラスを追加するときも同じ `unlocklogic` 名前空間に入れてください。
+対応するGalaxyで、One UIホームとSystemUIが読み込む解除アニメーションの実装は `app/src/main/java/net/ryuya_dev/oneuihometweaks/unlocklogic/SignedUnlockLogic.kt` にあります。補助クラスを追加するときも同じ `unlocklogic` 名前空間に入れてください。
 
 1. 解除アニメーションの実装を編集し、`versionCode` を上げます。
 2. 既存の配布鍵で署名したrelease APKを上書きします。動いている対象プロセスがAPKの差し替え通知を受け、次回の解除からその実装を使います。

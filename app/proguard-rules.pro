@@ -4,4 +4,4 @@
 -dontoptimize
 
 # Vector discovers this class from META-INF/xposed/java_init.list, outside the manifest.
--keep class dev.ryuya.oneuihometweaks.HookEntry { *; }
+-keep class net.ryuya_dev.oneuihometweaks.HookEntry { *; }

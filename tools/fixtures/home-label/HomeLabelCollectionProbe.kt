@@ -42,7 +42,7 @@ object HomeLabelCollectionProbe {
             .invoke(null)
         val loader =
             PathClassLoader(args.single(), HomeLabelCollectionProbe::class.java.classLoader)
-        val type = Class.forName("dev.ryuya.oneuihometweaks.HomeLabelBridge", true, loader)
+        val type = Class.forName("net.ryuya_dev.oneuihometweaks.HomeLabelBridge", true, loader)
         val bridge = type.getConstructor().newInstance()
         type
             .getDeclaredField("iconClass")

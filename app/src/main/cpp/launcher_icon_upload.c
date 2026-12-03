@@ -5,7 +5,7 @@
 #include <string.h>
 
 JNIEXPORT jobject JNICALL
-Java_dev_ryuya_oneuihometweaks_LauncherIconCpuUpload_uploadPremultiplied(
+Java_net_ryuya_1dev_oneuihometweaks_LauncherIconCpuUpload_uploadPremultiplied(
         JNIEnv *env, jobject uploader, jobject pixels, jint width, jint height, jint source_stride,
         jboolean opaque, jint color_scale) {
     (void) uploader;

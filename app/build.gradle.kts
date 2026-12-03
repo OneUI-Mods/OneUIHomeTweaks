@@ -17,7 +17,7 @@ val distributionProperties =
     }
 
 android {
-    namespace = "dev.ryuya.oneuihometweaks"
+    namespace = "net.ryuya_dev.oneuihometweaks"
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
@@ -33,11 +33,11 @@ android {
         }
     }
     defaultConfig {
-        applicationId = "dev.ryuya.oneuihometweaks"
+        applicationId = "net.ryuya_dev.oneuihometweaks"
         minSdk = 35
         targetSdk = 37
-        versionCode = 367
-        versionName = "0.21.300"
+        versionCode = 368
+        versionName = "0.21.301"
         buildConfigField(
             "boolean", "HEAP_DUMP_AFTER_RELOAD",
             (providers.gradleProperty("heapDumpAfterReload").orNull == "true").toString(),
@@ -114,7 +114,7 @@ android {
             "boolean", "LAUNCHER_DEOPTIMIZE_LIVE_ICON_CALLERS",
             providers.gradleProperty("launcherDeoptimizeLiveIconCallers").orNull.equals("true", ignoreCase = true).toString(),
         )
-        testInstrumentationRunner = "dev.ryuya.oneuihometweaks.MemoryInstrumentation"
+        testInstrumentationRunner = "net.ryuya_dev.oneuihometweaks.MemoryInstrumentation"
         buildConfigField("boolean", "LAUNCHER_CPU_ICON_UPLOAD", launcherCpuIconUpload.toString())
         // Live-card diagnostics are opt-in for local investigation, never default release behavior.
         buildConfigField(

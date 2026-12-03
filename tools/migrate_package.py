@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 OLD_PACKAGE = 'net.ryuya_dev.oneuilivecolors'
-NEW_PACKAGE = 'dev.ryuya.oneuihometweaks'
+NEW_PACKAGE = 'net.ryuya_dev.oneuihometweaks'
 CERTIFICATE = '7938e1850451b95c45c8f138a768c9da7c5d9db7fb61a883ac8dc724077ddb03'
 PREFERENCE_FILES = ('modes.xml', 'app_ui.xml', 'grid_save.xml')
 SCOPES = ('com.sec.android.app.launcher/0', 'com.android.systemui/0',

@@ -1,6 +1,6 @@
 # パッケージ名の移行
 
-旧: `net.ryuya_dev.oneuilivecolors`、新: `dev.ryuya.oneuihometweaks`。配布署名鍵は継続する。
+旧: `net.ryuya_dev.oneuilivecolors`、新: `net.ryuya_dev.oneuihometweaks`。配布署名鍵は継続する。
 
 実機の移行では、旧版を停止して設定XMLを非公開のroot専用ディレクトリに保全し、新版をインストールしてから`modes.xml`、`app_ui.xml`、`grid_save.xml`をコピーする。所有UID・アクセス権・SELinuxラベルを新版へ合わせる。ホストの診断状態・キャッシュ・プロファイルは移さない。
 

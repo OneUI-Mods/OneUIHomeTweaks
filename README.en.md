@@ -70,7 +70,7 @@ After boot, initialization of launcher, clock, volume, Quick Panel, Settings and
 
 Root permission is requested when the app opens. Settings remain usable without granting it, but in-app reloading and related functions are unavailable. The app does not root the device or unlock its bootloader.
 
-The former name was One UI Live Colors. Version 0.17.0 changed the package to `dev.ryuya.oneuihometweaks`. It is a separate app from the old version, so migrate settings before uninstalling the old package. After confirming migration, restart the system once to switch system-side identifiers as well. The distribution signing key is unchanged. See the [migration guide (Japanese)](docs/package-migration.md).
+The former name was One UI Live Colors. Version 0.17.0 changed the package to `net.ryuya_dev.oneuihometweaks`. It is a separate app from the old version, so migrate settings before uninstalling the old package. After confirming migration, restart the system once to switch system-side identifiers as well. The distribution signing key is unchanged. See the [migration guide (Japanese)](docs/package-migration.md).
 
 ## Installation and setup
 
