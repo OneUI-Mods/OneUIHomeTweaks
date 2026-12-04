@@ -7,59 +7,36 @@
   android:layout_height="match_parent"
   android:fillViewport="true"
   android:clipToPadding="false">
-  <LinearLayout
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:paddingStart="16dp"
-    android:paddingEnd="16dp"
-    android:paddingTop="8dp"
-    android:paddingBottom="32dp">
+  <LinearLayout style="@style/TweaksPageContent">
     <TextView
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:paddingStart="4dp"
-      android:paddingEnd="4dp"
+      style="@style/TweaksPageTitle"
       android:text="@string/tab_status"
-      android:accessibilityHeading="true"
-      android:textAppearance="@style/TextAppearance.Material3.HeadlineMedium"
-      android:textColor="?attr/colorOnSurface"
-      android:layout_marginTop="8dp"
-      android:layout_marginBottom="16dp" />
+      android:accessibilityHeading="true" />
     <LinearLayout
       android:id="@+id/status_cards"
       android:layout_width="match_parent"
       android:layout_height="wrap_content"
       android:orientation="vertical" />
     <com.google.android.material.card.MaterialCardView
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:layout_marginTop="4dp"
-      android:layout_marginBottom="12dp"
-      app:cardCornerRadius="28dp"
-      app:strokeWidth="0dp"
-      app:cardBackgroundColor="?attr/colorSurfaceContainer"
-      style="?attr/materialCardViewFilledStyle">
+      style="@style/TweaksCard"
+      android:layout_marginTop="4dp">
       <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="20dp">
+        style="@style/TweaksCardBody"
+        android:paddingTop="16dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="18dp">
         <TextView
           android:id="@+id/root_status"
           android:layout_width="match_parent"
           android:layout_height="wrap_content"
           android:accessibilityLiveRegion="polite"
           android:text="@string/root_pending"
-          android:textAppearance="@style/TextAppearance.Material3.TitleSmall"
+          android:textAppearance="@style/TextAppearance.Material3.TitleMedium"
           android:textColor="?attr/colorOnSurface" />
         <TextView
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:layout_marginTop="8dp"
-          android:text="@string/status_help"
-          android:textAppearance="@style/TextAppearance.Material3.BodyMedium"
-          android:textColor="?attr/colorOnSurfaceVariant" />
+          style="@style/TweaksNote"
+          android:layout_marginTop="6dp"
+          android:text="@string/status_help" />
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
   </LinearLayout>

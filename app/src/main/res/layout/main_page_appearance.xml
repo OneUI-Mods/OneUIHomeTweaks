@@ -7,124 +7,61 @@
   android:layout_height="match_parent"
   android:fillViewport="true"
   android:clipToPadding="false">
-  <LinearLayout
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:paddingStart="16dp"
-    android:paddingEnd="16dp"
-    android:paddingTop="8dp"
-    android:paddingBottom="32dp">
+  <LinearLayout style="@style/TweaksPageContent">
     <TextView
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:paddingStart="4dp"
-      android:paddingEnd="4dp"
+      style="@style/TweaksPageTitle"
       android:text="@string/tab_appearance"
-      android:accessibilityHeading="true"
-      android:textAppearance="@style/TextAppearance.Material3.HeadlineMedium"
-      android:textColor="?attr/colorOnSurface"
-      android:layout_marginTop="8dp"
-      android:layout_marginBottom="16dp" />
-    <com.google.android.material.button.MaterialButton
-      android:id="@+id/quick_panel_settings"
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:minHeight="64dp"
-      android:layout_marginBottom="8dp"
-      android:paddingStart="24dp"
-      android:paddingEnd="24dp"
-      android:text="@string/qs_title"
-      android:textAppearance="@style/TextAppearance.Material3.TitleMedium"
-      android:gravity="start|center_vertical"
-      style="@style/Widget.Material3.Button.TonalButton"
-      app:cornerRadius="28dp" />
-    <com.google.android.material.button.MaterialButton
-      android:id="@+id/glass_settings"
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:minHeight="64dp"
-      android:layout_marginBottom="16dp"
-      android:paddingStart="24dp"
-      android:paddingEnd="24dp"
-      android:text="@string/glass_title"
-      android:textAppearance="@style/TextAppearance.Material3.TitleMedium"
-      android:gravity="start|center_vertical"
-      style="@style/Widget.Material3.Button.TonalButton"
-      app:cornerRadius="28dp" />
+      android:accessibilityHeading="true" />
+
+    <!-- Sub-screens: one grouped list instead of two oversized tonal slabs. -->
+    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
+      <LinearLayout style="@style/TweaksListBody">
+        <com.google.android.material.button.MaterialButton
+          android:id="@+id/quick_panel_settings"
+          style="@style/TweaksNavRow"
+          android:text="@string/qs_title" />
+        <com.google.android.material.divider.MaterialDivider
+          style="@style/TweaksListDivider"
+          android:layout_marginStart="18dp" />
+        <com.google.android.material.button.MaterialButton
+          android:id="@+id/glass_settings"
+          style="@style/TweaksNavRow"
+          android:text="@string/glass_title" />
+      </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
 
     <!-- System UI scope + refresh -->
-    <com.google.android.material.card.MaterialCardView
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:layout_marginBottom="12dp"
-      app:cardCornerRadius="28dp"
-      app:strokeWidth="0dp"
-      app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
-      style="?attr/materialCardViewFilledStyle">
-      <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingStart="20dp"
-        android:paddingEnd="16dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="16dp">
+    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
+      <LinearLayout style="@style/TweaksCardBody">
         <com.google.android.material.materialswitch.MaterialSwitch
           android:id="@+id/systemui_enabled"
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:minHeight="56dp"
-          android:text="@string/scope_volume"
-          android:textAppearance="@style/TextAppearance.Material3.TitleMedium" />
+          style="@style/TweaksSwitch"
+          android:text="@string/scope_volume" />
         <com.google.android.material.divider.MaterialDivider
-          android:layout_width="match_parent"
-          android:layout_height="1dp"
-          android:layout_marginTop="8dp"
-          android:layout_marginBottom="8dp"
-          app:dividerColor="?attr/colorOutlineVariant" />
+          style="@style/TweaksDivider"
+          android:layout_marginTop="2dp"
+          android:layout_marginBottom="2dp" />
         <com.google.android.material.materialswitch.MaterialSwitch
           android:id="@+id/interaction_refresh"
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:minHeight="56dp"
-          android:text="@string/interaction_refresh"
-          android:textAppearance="@style/TextAppearance.Material3.TitleMedium" />
+          style="@style/TweaksSwitch"
+          android:text="@string/interaction_refresh" />
         <TextView
           android:id="@+id/interaction_refresh_hint"
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:paddingEnd="4dp"
-          android:text="@string/interaction_refresh_hint"
-          android:textAppearance="@style/TextAppearance.Material3.BodyMedium"
-          android:textColor="?attr/colorOnSurfaceVariant" />
+          style="@style/TweaksNote"
+          android:text="@string/interaction_refresh_hint" />
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
     <!-- Volume panel -->
-    <com.google.android.material.card.MaterialCardView
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:layout_marginBottom="12dp"
-      app:cardCornerRadius="28dp"
-      app:strokeWidth="0dp"
-      app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
-      style="?attr/materialCardViewFilledStyle">
+    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
       <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="20dp">
+        style="@style/TweaksCardBody"
+        android:paddingTop="16dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="16dp">
         <com.google.android.material.textfield.TextInputLayout
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:hint="@string/volume_theme"
-          app:boxBackgroundColor="?attr/colorSurfaceContainerHigh"
-          app:boxCornerRadiusTopStart="16dp"
-          app:boxCornerRadiusTopEnd="16dp"
-          app:boxCornerRadiusBottomStart="16dp"
-          app:boxCornerRadiusBottomEnd="16dp"
-          style="@style/Widget.Material3.TextInputLayout.FilledBox.ExposedDropdownMenu">
+          style="@style/TweaksDropdown"
+          android:hint="@string/volume_theme">
           <com.google.android.material.textfield.MaterialAutoCompleteTextView
             android:id="@+id/volume_mode"
             android:layout_width="match_parent"
@@ -139,99 +76,46 @@
     </com.google.android.material.card.MaterialCardView>
 
     <!-- Status bar clock -->
-    <com.google.android.material.card.MaterialCardView
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:layout_marginBottom="12dp"
-      app:cardCornerRadius="28dp"
-      app:strokeWidth="0dp"
-      app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
-      style="?attr/materialCardViewFilledStyle">
+    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
       <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingStart="20dp"
-        android:paddingEnd="16dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="8dp">
+        style="@style/TweaksCardBody"
+        android:paddingBottom="6dp">
         <com.google.android.material.materialswitch.MaterialSwitch
           android:id="@+id/clock_date_left"
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:minHeight="56dp"
-          android:text="@string/clock_date_left"
-          android:textAppearance="@style/TextAppearance.Material3.TitleMedium" />
+          style="@style/TweaksSwitch"
+          android:text="@string/clock_date_left" />
         <com.google.android.material.button.MaterialButton
           android:id="@+id/clock_date_info"
-          android:layout_width="wrap_content"
-          android:layout_height="wrap_content"
-          android:minHeight="48dp"
-          android:layout_marginStart="-12dp"
-          android:text="@string/status_details"
-          app:cornerRadius="20dp"
-          style="@style/Widget.Material3.Button.TextButton"
-          android:gravity="start|center_vertical" />
+          style="@style/TweaksDetailsButton"
+          android:text="@string/status_details" />
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
     <!-- Wallpaper and style -->
-    <com.google.android.material.card.MaterialCardView
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:layout_marginBottom="12dp"
-      app:cardCornerRadius="28dp"
-      app:strokeWidth="0dp"
-      app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
-      style="?attr/materialCardViewFilledStyle">
+    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
       <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingStart="20dp"
-        android:paddingEnd="16dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="8dp">
+        style="@style/TweaksCardBody"
+        android:paddingBottom="6dp">
         <com.google.android.material.materialswitch.MaterialSwitch
           android:id="@+id/preview_enabled"
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:minHeight="56dp"
-          android:text="@string/scope_preview"
-          android:textAppearance="@style/TextAppearance.Material3.TitleMedium" />
+          style="@style/TweaksSwitch"
+          android:text="@string/scope_preview" />
         <com.google.android.material.divider.MaterialDivider
-          android:layout_width="match_parent"
-          android:layout_height="1dp"
-          android:layout_marginTop="8dp"
-          android:layout_marginBottom="8dp"
-          app:dividerColor="?attr/colorOutlineVariant" />
+          style="@style/TweaksDivider"
+          android:layout_marginTop="2dp"
+          android:layout_marginBottom="2dp" />
         <com.google.android.material.materialswitch.MaterialSwitch
           android:id="@+id/preview"
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:minHeight="56dp"
-          android:text="@string/live_preview"
-          android:textAppearance="@style/TextAppearance.Material3.TitleMedium" />
+          style="@style/TweaksSwitch"
+          android:text="@string/live_preview" />
         <com.google.android.material.button.MaterialButton
           android:id="@+id/preview_info"
-          android:layout_width="wrap_content"
-          android:layout_height="wrap_content"
-          android:minHeight="48dp"
-          android:layout_marginStart="-12dp"
-          android:text="@string/status_details"
-          app:cornerRadius="20dp"
-          style="@style/Widget.Material3.Button.TextButton"
-          android:gravity="start|center_vertical" />
+          style="@style/TweaksDetailsButton"
+          android:text="@string/status_details" />
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
     <TextView
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:layout_marginTop="4dp"
-      android:paddingStart="4dp"
-      android:paddingEnd="4dp"
-      android:text="@string/normal_no_restart"
-      android:textAppearance="@style/TextAppearance.Material3.BodySmall"
-      android:textColor="?attr/colorOnSurfaceVariant" />
+      style="@style/TweaksFootnote"
+      android:text="@string/normal_no_restart" />
   </LinearLayout>
 </androidx.core.widget.NestedScrollView>

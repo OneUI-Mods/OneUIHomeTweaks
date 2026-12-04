@@ -7,37 +7,26 @@
   android:background="?attr/colorSurface"
   android:layout_width="match_parent"
   android:layout_height="match_parent">
-  <com.google.android.material.appbar.MaterialToolbar
-    android:layout_width="match_parent"
-    android:layout_height="64dp"
-    android:paddingStart="8dp"
-    android:paddingEnd="8dp"
-    app:title="@string/app_name"
-    app:titleTextAppearance="@style/TextAppearance.Material3.TitleLarge" />
-  <com.google.android.material.card.MaterialCardView
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:layout_marginStart="20dp"
-    android:layout_marginEnd="20dp"
-    android:layout_marginBottom="8dp"
-    app:cardCornerRadius="24dp"
-    app:strokeWidth="0dp"
-    app:cardBackgroundColor="?attr/colorPrimaryContainer">
-    <LinearLayout
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:orientation="vertical"
-      android:paddingStart="20dp"
-      android:paddingEnd="16dp">
-      <com.google.android.material.materialswitch.MaterialSwitch
-        android:id="@+id/master"
+  <!-- Portrait: title above the master strip. Landscape (values-land): one shared row. -->
+  <LinearLayout style="@style/TweaksHeader">
+    <com.google.android.material.appbar.MaterialToolbar
+      style="@style/TweaksTopBar"
+      app:title="@string/app_name"
+      app:titleTextAppearance="@style/TextAppearance.Material3.TitleLarge" />
+    <com.google.android.material.card.MaterialCardView style="@style/TweaksMasterCard">
+      <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:minHeight="56dp"
-        android:text="@string/master"
-        android:textAppearance="@style/TextAppearance.Material3.TitleMedium" />
-    </LinearLayout>
-  </com.google.android.material.card.MaterialCardView>
+        android:orientation="vertical"
+        android:paddingStart="18dp"
+        android:paddingEnd="14dp">
+        <com.google.android.material.materialswitch.MaterialSwitch
+          android:id="@+id/master"
+          style="@style/TweaksMasterSwitch"
+          android:text="@string/master" />
+      </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+  </LinearLayout>
   <FrameLayout
     android:layout_width="match_parent"
     android:layout_height="0dp"

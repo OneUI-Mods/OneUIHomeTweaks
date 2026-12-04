@@ -12,138 +12,91 @@
     android:layout_width="match_parent"
     android:layout_height="?attr/actionBarSize"
     app:title="@string/qs_title"
+    app:titleTextAppearance="@style/TextAppearance.Material3.TitleLarge"
     app:navigationIcon="@drawable/ic_back"
     app:navigationContentDescription="@string/back" />
   <androidx.core.widget.NestedScrollView
     android:layout_width="match_parent"
     android:layout_height="0dp"
     android:layout_weight="1"
-    android:fillViewport="true" >
-    <LinearLayout
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:orientation="vertical"
-      android:padding="20dp" >
+    android:fillViewport="true"
+    android:clipToPadding="false" >
+    <LinearLayout style="@style/TweaksPageContent">
+
+      <!-- Preview + enable -->
       <com.google.android.material.card.MaterialCardView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="16dp"
-        app:cardCornerRadius="28dp"
-        app:strokeWidth="0dp"
-        app:cardBackgroundColor="?attr/colorSurfaceContainerLow" >
+        style="@style/TweaksCard"
+        android:layout_marginTop="8dp" >
         <LinearLayout
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:orientation="vertical"
-          android:padding="20dp" >
+          style="@style/TweaksCardBody"
+          android:paddingTop="16dp" >
           <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
-            android:text="@string/qs_preview_label"
-            android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
-            android:textColor="?attr/colorOnSurfaceVariant" />
+            style="@style/TweaksTileEyebrow"
+            android:layout_marginTop="0dp"
+            android:layout_marginBottom="10dp"
+            android:text="@string/qs_preview_label" />
           <net.ryuya_dev.oneuihometweaks.QuickPanelPreview
             android:id="@+id/qs_preview"
             android:layout_width="match_parent"
             android:layout_height="260dp"
-            android:layout_marginBottom="12dp" />
+            android:layout_marginEnd="4dp"
+            android:layout_marginBottom="8dp" />
           <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/qs_enabled"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="56dp"
-            android:text="@string/qs_enable"
-            android:textAppearance="@style/TextAppearance.Material3.TitleMedium" />
+            style="@style/TweaksSwitch"
+            android:text="@string/qs_enable" />
           <TextView
             android:id="@+id/qs_status"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textAppearance="@style/TextAppearance.Material3.BodyMedium"
-            android:textColor="?attr/colorOnSurfaceVariant" />
+            style="@style/TweaksNote" />
         </LinearLayout>
       </com.google.android.material.card.MaterialCardView>
-      <com.google.android.material.card.MaterialCardView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="16dp"
-        app:cardCornerRadius="28dp"
-        app:strokeWidth="0dp"
-        app:cardBackgroundColor="?attr/colorSurfaceContainerLow" >
-        <LinearLayout
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:orientation="vertical"
-          android:padding="20dp" >
+
+      <!-- Legacy design -->
+      <com.google.android.material.card.MaterialCardView style="@style/TweaksCard" >
+        <LinearLayout style="@style/TweaksCardBody" >
           <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/qs_legacy_design"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="56dp"
-            android:text="@string/qs_legacy_design"
-            android:textAppearance="@style/TextAppearance.Material3.TitleMedium" />
+            style="@style/TweaksSwitch"
+            android:text="@string/qs_legacy_design" />
           <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingEnd="4dp"
-            android:text="@string/qs_legacy_note"
-            android:textColor="?attr/colorOnSurfaceVariant"
-            android:textAppearance="@style/TextAppearance.Material3.BodyMedium" />
+            style="@style/TweaksNote"
+            android:text="@string/qs_legacy_note" />
           <com.google.android.material.button.MaterialButton
             android:id="@+id/qs_legacy_preset"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            style="@style/TweaksActionTonal"
             android:layout_marginTop="12dp"
-            android:minHeight="52dp"
-            android:text="@string/qs_legacy_preset"
-            style="@style/Widget.Material3.Button.TonalButton" />
+            android:text="@string/qs_legacy_preset" />
         </LinearLayout>
       </com.google.android.material.card.MaterialCardView>
-      <com.google.android.material.card.MaterialCardView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="16dp"
-        app:cardCornerRadius="28dp"
-        app:strokeWidth="0dp"
-        app:cardBackgroundColor="?attr/colorSurfaceContainerLow" >
+
+      <!-- Bars + buttons: one tile, two labelled groups, tick-less sliders -->
+      <com.google.android.material.card.MaterialCardView style="@style/TweaksCard" >
         <LinearLayout
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:orientation="vertical"
-          android:padding="20dp" >
+          style="@style/TweaksCardBody"
+          android:paddingTop="8dp"
+          android:paddingEnd="20dp" >
           <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            style="@style/TweaksTileEyebrow"
             android:text="@string/qs_bars"
-            android:accessibilityHeading="true"
-            android:textAppearance="@style/TextAppearance.Material3.TitleMedium"
-            android:textColor="?attr/colorPrimary"
-            android:layout_marginBottom="4dp" />
+            android:accessibilityHeading="true" />
           <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:layout_marginTop="8dp" >
+            android:minHeight="40dp"
+            android:layout_marginTop="4dp" >
             <TextView
-              android:layout_width="0dp"
-              android:layout_weight="1"
-              android:layout_height="wrap_content"
+              style="@style/TweaksSliderLabel"
               android:text="@string/qs_brightness_label"
-              android:labelFor="@id/qs_brightness"
-              android:textAppearance="@style/TextAppearance.Material3.BodyLarge" />
+              android:labelFor="@id/qs_brightness" />
             <TextView
               android:id="@+id/qs_brightness_value"
-              android:layout_width="wrap_content"
-              android:layout_height="wrap_content"
-              android:paddingStart="12dp"
-              android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
-              android:textColor="?attr/colorPrimary" />
+              style="@style/TweaksValue" />
           </LinearLayout>
           <com.google.android.material.slider.Slider
             android:id="@+id/qs_brightness"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            style="@style/TweaksSlider"
             android:contentDescription="@string/qs_brightness_label"
             android:valueFrom="25"
             android:valueTo="200"
@@ -154,78 +107,52 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:layout_marginTop="8dp" >
+            android:minHeight="40dp"
+            android:layout_marginTop="4dp" >
             <TextView
-              android:layout_width="0dp"
-              android:layout_weight="1"
-              android:layout_height="wrap_content"
+              style="@style/TweaksSliderLabel"
               android:text="@string/qs_volume_label"
-              android:labelFor="@id/qs_volume"
-              android:textAppearance="@style/TextAppearance.Material3.BodyLarge" />
+              android:labelFor="@id/qs_volume" />
             <TextView
               android:id="@+id/qs_volume_value"
-              android:layout_width="wrap_content"
-              android:layout_height="wrap_content"
-              android:paddingStart="12dp"
-              android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
-              android:textColor="?attr/colorPrimary" />
+              style="@style/TweaksValue" />
           </LinearLayout>
           <com.google.android.material.slider.Slider
             android:id="@+id/qs_volume"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            style="@style/TweaksSlider"
             android:contentDescription="@string/qs_volume_label"
             android:valueFrom="25"
             android:valueTo="200"
             android:stepSize="5"
             android:value="100" />
-        </LinearLayout>
-      </com.google.android.material.card.MaterialCardView>
-      <com.google.android.material.card.MaterialCardView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="16dp"
-        app:cardCornerRadius="28dp"
-        app:strokeWidth="0dp"
-        app:cardBackgroundColor="?attr/colorSurfaceContainerLow" >
-        <LinearLayout
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:orientation="vertical"
-          android:padding="20dp" >
-          <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/qs_buttons"
-            android:accessibilityHeading="true"
-            android:textAppearance="@style/TextAppearance.Material3.TitleMedium"
-            android:textColor="?attr/colorPrimary"
+
+          <com.google.android.material.divider.MaterialDivider
+            style="@style/TweaksDivider"
+            android:layout_marginTop="8dp"
             android:layout_marginBottom="4dp" />
+
+          <TextView
+            style="@style/TweaksTileEyebrow"
+            android:text="@string/qs_buttons"
+            android:accessibilityHeading="true" />
           <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:layout_marginTop="8dp" >
+            android:minHeight="40dp"
+            android:layout_marginTop="4dp" >
             <TextView
-              android:layout_width="0dp"
-              android:layout_weight="1"
-              android:layout_height="wrap_content"
+              style="@style/TweaksSliderLabel"
               android:text="@string/qs_dark_label"
-              android:labelFor="@id/qs_dark"
-              android:textAppearance="@style/TextAppearance.Material3.BodyLarge" />
+              android:labelFor="@id/qs_dark" />
             <TextView
               android:id="@+id/qs_dark_value"
-              android:layout_width="wrap_content"
-              android:layout_height="wrap_content"
-              android:paddingStart="12dp"
-              android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
-              android:textColor="?attr/colorPrimary" />
+              style="@style/TweaksValue" />
           </LinearLayout>
           <com.google.android.material.slider.Slider
             android:id="@+id/qs_dark"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            style="@style/TweaksSlider"
             android:contentDescription="@string/qs_dark_label"
             android:valueFrom="25"
             android:valueTo="200"
@@ -236,26 +163,19 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:layout_marginTop="8dp" >
+            android:minHeight="40dp"
+            android:layout_marginTop="4dp" >
             <TextView
-              android:layout_width="0dp"
-              android:layout_weight="1"
-              android:layout_height="wrap_content"
+              style="@style/TweaksSliderLabel"
               android:text="@string/qs_sound_label"
-              android:labelFor="@id/qs_sound"
-              android:textAppearance="@style/TextAppearance.Material3.BodyLarge" />
+              android:labelFor="@id/qs_sound" />
             <TextView
               android:id="@+id/qs_sound_value"
-              android:layout_width="wrap_content"
-              android:layout_height="wrap_content"
-              android:paddingStart="12dp"
-              android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
-              android:textColor="?attr/colorPrimary" />
+              style="@style/TweaksValue" />
           </LinearLayout>
           <com.google.android.material.slider.Slider
             android:id="@+id/qs_sound"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            style="@style/TweaksSlider"
             android:contentDescription="@string/qs_sound_label"
             android:valueFrom="25"
             android:valueTo="200"
@@ -263,32 +183,19 @@
             android:value="100" />
         </LinearLayout>
       </com.google.android.material.card.MaterialCardView>
+
       <com.google.android.material.button.MaterialButton
         android:id="@+id/qs_reset"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:minHeight="48dp"
-        android:text="@string/qs_reset_label"
-        app:cornerRadius="20dp"
-        style="@style/Widget.Material3.Button.OutlinedButton" />
-      <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp"
-        android:text="@string/qs_note"
-        android:textAppearance="@style/TextAppearance.Material3.BodySmall"
-        android:textColor="?attr/colorOnSurfaceVariant" />
-      <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        style="@style/TweaksActionOutlined"
         android:layout_marginTop="8dp"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp"
-        android:text="@string/qs_scope_note"
-        android:textAppearance="@style/TextAppearance.Material3.BodySmall"
-        android:textColor="?attr/colorOnSurfaceVariant" />
+        android:text="@string/qs_reset_label" />
+      <TextView
+        style="@style/TweaksFootnote"
+        android:layout_marginTop="16dp"
+        android:text="@string/qs_note" />
+      <TextView
+        style="@style/TweaksFootnote"
+        android:text="@string/qs_scope_note" />
     </LinearLayout>
   </androidx.core.widget.NestedScrollView>
 </LinearLayout>
