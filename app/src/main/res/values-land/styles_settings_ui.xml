@@ -16,7 +16,9 @@
 
     <style name="TweaksTopBar" parent="Widget.Material3.Toolbar">
         <item name="android:layout_width">0dp</item>
-        <item name="android:layout_height">48dp</item>
+        <!-- wrap + minHeight: a 2.0x title must not be clipped by a fixed 48dp bar (review fix). -->
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
         <item name="android:layout_weight">1</item>
         <item name="android:paddingStart">8dp</item>
         <item name="android:paddingEnd">0dp</item>

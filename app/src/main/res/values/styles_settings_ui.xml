@@ -169,11 +169,14 @@
         <item name="cornerRadius">14dp</item>
     </style>
 
+    <!-- iconGravity textStart keeps the glyph attached to the centred label (review fix). -->
     <style name="TweaksActionTonal" parent="Widget.Material3.Button.TonalButton">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:minHeight">52dp</item>
         <item name="cornerRadius">14dp</item>
+        <item name="iconGravity">textStart</item>
+        <item name="iconPadding">10dp</item>
     </style>
 
     <style name="TweaksActionOutlined" parent="Widget.Material3.Button.OutlinedButton">
@@ -181,6 +184,8 @@
         <item name="android:layout_height">wrap_content</item>
         <item name="android:minHeight">52dp</item>
         <item name="cornerRadius">14dp</item>
+        <item name="iconGravity">textStart</item>
+        <item name="iconPadding">10dp</item>
         <item name="strokeColor">?attr/colorOutline</item>
     </style>
 
