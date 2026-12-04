@@ -32,15 +32,16 @@
 
     <!-- System UI scope + refresh -->
     <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
-      <LinearLayout style="@style/TweaksCardBody">
+      <!-- R2 fix: no divider here. interaction_refresh/_hint can be hidden by app logic,
+           which left an orphan divider and empty bottom padding (H3-r2). The bottom
+           spacing now belongs to the hint, so the tile stays balanced either way. -->
+      <LinearLayout
+        style="@style/TweaksCardBody"
+        android:paddingBottom="6dp">
         <com.google.android.material.materialswitch.MaterialSwitch
           android:id="@+id/systemui_enabled"
           style="@style/TweaksSwitch"
           android:text="@string/scope_volume" />
-        <com.google.android.material.divider.MaterialDivider
-          style="@style/TweaksDivider"
-          android:layout_marginTop="2dp"
-          android:layout_marginBottom="2dp" />
         <com.google.android.material.materialswitch.MaterialSwitch
           android:id="@+id/interaction_refresh"
           style="@style/TweaksSwitch"
@@ -48,6 +49,7 @@
         <TextView
           android:id="@+id/interaction_refresh_hint"
           style="@style/TweaksNote"
+          android:paddingBottom="10dp"
           android:text="@string/interaction_refresh_hint" />
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
