@@ -375,6 +375,8 @@ class MainActivity : AppCompatActivity() {
         view.requireViewById<View>(id).setOnClickListener {
             MaterialAlertDialogBuilder(this).setTitle(title).setMessage(message)
                 .setPositiveButton(R.string.close, null).show()
+            .findViewById<android.widget.TextView>(android.R.id.message)
+            ?.setLineSpacing(4 * resources.displayMetrics.density, 1f)
         }
     }
 
