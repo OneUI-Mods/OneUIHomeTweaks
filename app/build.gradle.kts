@@ -36,8 +36,8 @@ android {
         applicationId = "net.ryuya_dev.oneuihometweaks"
         minSdk = 35
         targetSdk = 37
-        versionCode = 373
-        versionName = "0.21.306"
+        versionCode = 374
+        versionName = "0.21.307"
         buildConfigField(
             "boolean", "HEAP_DUMP_AFTER_RELOAD",
             (providers.gradleProperty("heapDumpAfterReload").orNull == "true").toString(),

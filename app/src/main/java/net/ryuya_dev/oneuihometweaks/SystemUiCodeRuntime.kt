@@ -17,9 +17,17 @@ internal object SystemUiCodeRuntime {
     private var healthDeadline = 0L
     @Volatile private var reconnectState: Array<*>? = null
 
-    fun start(app: Application, loader: ClassLoader, guard: CrashGuard? = null, healthDelay: Long = 90_000L) {
+    private var clockOnlyGeneration = false
+
+    fun start(
+        app: Application,
+        loader: ClassLoader,
+        guard: CrashGuard? = null,
+        healthDelay: Long = 90_000L,
+        clockOnly: Boolean = false,
+    ) {
         if (Looper.myLooper() !== main.looper) {
-            main.post { reportFailure { start(app, loader, guard, healthDelay) } }
+            main.post { reportFailure { start(app, loader, guard, healthDelay, clockOnly) } }
             return
         }
         if (host != null) return
@@ -27,7 +35,7 @@ internal object SystemUiCodeRuntime {
             HookEntry.log("SYSTEMUI_CODE_LIFECYCLE_ERROR ${it.javaClass.simpleName}: ${it.message}")
         }
         try {
-            SystemUiHookScopes.bind(scope) { SignedSystemUiHooks().install(app, loader) }
+            SystemUiHookScopes.bind(scope) { SignedSystemUiHooks(clockOnly).install(app, loader) }
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
         } catch (error: Throwable) {
             scope.close()
@@ -35,6 +43,7 @@ internal object SystemUiCodeRuntime {
         }
         host = app
         hostLoader = loader
+        clockOnlyGeneration = clockOnly
         if (guard != null) {
             val task = Runnable {
                 markHealthy = null
@@ -62,7 +71,7 @@ internal object SystemUiCodeRuntime {
             SystemUiHookScopes.tryRetire {
                 // Only the live Android objects and serialized evidence cross class loaders.
                 save(arrayOf(app, loader, SystemUiLiveObjects.exportState(),
-                    DexRuntimeCache.exportProofs(), healthDeadline))
+                    DexRuntimeCache.exportProofs(), healthDeadline, clockOnlyGeneration))
             }.also { retired ->
                 if (retired) {
                     markHealthy?.let(main::removeCallbacks)
@@ -89,7 +98,9 @@ internal object SystemUiCodeRuntime {
                     DexRuntimeCache.importProofs(state.getOrNull(3))
                     val deadline = state.getOrNull(4) as? Long ?: 0L
                     val guard = if (deadline > 0) CrashGuard.resume(app) else null
-                    start(app, app.classLoader, guard, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+                    val clockOnly = state.getOrNull(5) == true || android.os.Build.VERSION.SDK_INT < 37
+                    start(app, app.classLoader, guard,
+                        (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L), clockOnly)
                     reconnectState = null
                     finished()
                     HookEntry.log(

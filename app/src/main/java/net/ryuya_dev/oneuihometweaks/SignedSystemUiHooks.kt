@@ -4,10 +4,14 @@ import android.app.Application
 import android.os.Build
 
 /** Replaceable SystemUI code. Targets are resolved against the running SystemUI class loader. */
-internal class SignedSystemUiHooks : SystemUiCodeV1 {
+internal class SignedSystemUiHooks(private val clockOnly: Boolean = false) : SystemUiCodeV1 {
     override val apiVersion: Int get() = 1
 
     override fun install(app: Application, loader: ClassLoader) {
+        if (clockOnly) {
+            ClockDateHooks().install(app, loader)
+            return
+        }
         if (BuildConfig.SHADE_FRAME_RATE_CACHE) ShadeFrameRateRequests.install(loader)
         if (BuildConfig.SHADE_TRIM_DEBOUNCE) ShadeGraphicsTrim.install(loader)
         if (BuildConfig.SHADE_PERF_TRACE && Build.VERSION.SDK_INT == 37) {

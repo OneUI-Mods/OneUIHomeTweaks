@@ -110,9 +110,14 @@ object DexSymbols {
         if (!prepared) return false
         val data = group(loader)?.bindings ?: return false
         // Circle Search's optional plugin is resolved by its own controller.
-        val required = data.filterKeys { it != "C:circle.recents.TaskSource" }
+        val required = data.filterKeys {
+            !it.startsWith("P:") && it != "C:circle.recents.TaskSource"
+        }
         return required.isNotEmpty() && required.values.all { it != null }
     }
+
+    internal fun hasFeatureProof(loader: ClassLoader?, key: String): Boolean =
+        prepared && group(loader)?.bindings?.get(key) == "true"
 
     private val owners = WeakHashMap<ClassLoader, Pair<Long, Group?>>()
 
@@ -165,7 +170,8 @@ object DexSymbols {
                         Group(
                             paths,
                             values.filterKeys {
-                                it.startsWith("C:") || it.startsWith("M:") || it.startsWith("F:")
+                                it.startsWith("C:") || it.startsWith("M:") || it.startsWith("F:") ||
+                                    it.startsWith("P:")
                             },
                         )
                     }

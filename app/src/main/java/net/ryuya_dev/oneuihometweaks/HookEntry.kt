@@ -78,6 +78,7 @@ class HookEntry : XposedModule() {
     private val unlockMotion = HomeUnlockMotion()
     private var unlockOnly = false
     private var legacyUnlockProof: Map<String, String?>? = null
+    private var legacyPagesVerified = false
     private val iconOverlap = IconOverlapHooks()
     private var initialized: Boolean = false
     private var pendingHomeActivity = WeakReference<Activity>(null)
@@ -116,7 +117,8 @@ class HookEntry : XposedModule() {
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         if (HomeUnlockMotion.usesLauncherOnly() &&
-            (param.processName != LAUNCHER || !HomeUnlockMotion.supportsDevice())
+            (param.processName !in setOf(LAUNCHER, "com.android.systemui") ||
+                !HomeUnlockMotion.supportsDevice())
         ) {
             detach()
             return
@@ -228,7 +230,7 @@ class HookEntry : XposedModule() {
                         DexRuntimeCache.exportProofs(), healthyDeadline,
                         legacyUnlockProof?.let { proof ->
                             Bundle().apply { proof.forEach { (key, value) -> putString(key, value) } }
-                        }))
+                        }, legacyPagesVerified))
                     launcherRetired = true
                     true
                 } catch (error: Throwable) {
@@ -266,8 +268,12 @@ class HookEntry : XposedModule() {
         val loader = app.classLoader
         DexRuntimeCache.importProofs(state.getOrNull(6))
         if (HomeUnlockMotion.usesLauncherOnly()) {
-            val proof = requireNotNull(state.getOrNull(8) as? Bundle)
-            legacyUnlockProof = proof.keySet().associateWith(proof::getString)
+            val proof = state.getOrNull(8) as? Bundle
+            legacyUnlockProof = proof?.keySet()?.associateWith(proof::getString)
+            legacyPagesVerified = state.getOrNull(9) == true
+            if (state.size <= 9) {
+                legacyPagesVerified = hasNamedWallpaperContract(app)
+            }
         }
         val home = (state.getOrNull(2) as? WeakReference<*>)?.get() as? Activity
         pendingHomeActivity = WeakReference(home)
@@ -363,7 +369,8 @@ class HookEntry : XposedModule() {
     private fun installLimitedLauncher(app: Application, loader: ClassLoader?): String? {
         if (loader == null) return null
         val unlockReady = unlockMotion.install(loader, app.applicationInfo.sourceDir, legacyUnlockProof)
-        val pagesReady = Build.VERSION.SDK_INT == 37 && try {
+        val pagesReady = (!HomeUnlockMotion.usesLauncherOnly() || legacyPagesVerified) && try {
+            if (legacyPagesVerified) DexEvidence.workspaceVerified = true
             pages.installForApk(app.applicationInfo.sourceDir, loader)
             pendingHomeActivity.get()?.let(pages::setHomeWindow)
             true
@@ -374,27 +381,46 @@ class HookEntry : XposedModule() {
             log("PAGE_UNSUPPORTED ${error.javaClass.simpleName}: ${error.message}")
             false
         }
-        if (!unlockReady && !pagesReady) return null
+        val liveReady = !HomeUnlockMotion.usesLauncherOnly() && runCatching {
+            liveRecents.install(app, app.applicationInfo.sourceDir, loader)
+        }.onFailure { log("RECENTS_LIVE_UNSUPPORTED ${it.javaClass.simpleName}: ${it.message}") }.isSuccess
+        if (!unlockReady && !pagesReady && !liveReady) return null
         val settingsUri = requireNotNull(ConfigProvider.URI)
         val configWorker = launcherWorker ?: LauncherWorker("OneUIHomeTweaks").also { launcherWorker = it }
         val wallpaper = if (pagesReady) WallpaperManager.getInstance(app) else null
         fun read() {
             var unlock = false
             var pageOffsets = false
+            var live = false
+            var focusMode = 0
             runCatching {
                 app.contentResolver.query(settingsUri, null, null, null, null)?.use { settings ->
                     fun enabled(key: String) = settings.getInt(settings.getColumnIndexOrThrow(key)) != 0
                     if (settings.moveToFirst() && enabled("enabled")) {
                         unlock = unlockReady && enabled(HomeUnlockMotion.KEY)
-                        pageOffsets = pagesReady && enabled("home_enabled") && enabled("pages")
+                        val homeEnabled = enabled("home_enabled")
+                        pageOffsets = pagesReady && homeEnabled && enabled("pages")
+                        live = liveReady && homeEnabled && enabled("recents_live_tile")
+                        if (live) {
+                            focusMode = settings.getInt(settings.getColumnIndexOrThrow("recents_focus_mode"))
+                        }
                     }
                 }
+                if (live) liveRecents.connectFocus(app)
                 if (pageOffsets) pageOffsets = wallpaper?.wallpaperInfo != null
-            }.onFailure { pageOffsets = false }
+            }.onFailure {
+                pageOffsets = false
+                live = false
+                focusMode = 0
+            }
             launcherMain.post {
                 if (launcherRetired) return@post
                 unlockMotion.configure(unlock)
                 pages.setEnabled(pageOffsets)
+                if (liveReady) {
+                    liveRecents.setFocusMode(focusMode)
+                    liveRecents.setEnabled(live)
+                }
             }
         }
         val observer = object : ContentObserver(configWorker.handler) {
@@ -419,6 +445,7 @@ class HookEntry : XposedModule() {
         return listOfNotNull(
             "Home unlock animation".takeIf { unlockReady },
             "live wallpaper pages".takeIf { pagesReady },
+            "live Recents".takeIf { liveReady },
         ).joinToString()
     }
 
@@ -469,8 +496,10 @@ class HookEntry : XposedModule() {
     }
 
     private fun handleLoadPackage(p: HookEntry.TargetPackage) {
-        val olderHome = HomeUnlockMotion.usesLauncherOnly()
-        if (olderHome && (p.packageName != LAUNCHER || !HomeUnlockMotion.supportsDevice())) return
+        val older = HomeUnlockMotion.usesLauncherOnly()
+        val olderHome = older && p.packageName == LAUNCHER
+        val systemUi = p.packageName == "com.android.systemui"
+        if (older && ((!olderHome && !systemUi) || !HomeUnlockMotion.supportsDevice())) return
         if (
             p.packageName != p.processName ||
                 !Arrays.asList<String?>(*ConfigProvider.HOSTS!!).contains(p.packageName)
@@ -524,10 +553,12 @@ class HookEntry : XposedModule() {
                     val prepare: () -> Unit = {
                         DexSymbols.configure(app)
                         val reviewed = HookCompatibility.isCurrentSupported()
-                        DexSymbols.whenPrepared(app, requireProof = !reviewed) {
+                        val install: () -> Unit = install@{
                             try {
+                                val wholeTarget = reviewed || isVerifiedAndroid17Target(p.classLoader)
+                                val clockOnly = systemUi && (older || !wholeTarget)
                                 if (
-                                    (!reviewed && !isVerifiedAndroid17Target(p.classLoader) &&
+                                    (!wholeTarget && !clockOnly &&
                                         !(p.packageName == LAUNCHER && HomeUnlockMotion.supportsDevice())) ||
                                         Process.myUid() / 100000 != 0
                                 ) {
@@ -536,7 +567,7 @@ class HookEntry : XposedModule() {
                                         "UNSUPPORTED",
                                         "SDK, user or host contract",
                                     )
-                                    return@whenPrepared
+                                    return@install
                                 }
                                 val guard: CrashGuard? =
                                     if (preparedGuard != null) preparedGuard else CrashGuard.enter(app)
@@ -554,13 +585,13 @@ class HookEntry : XposedModule() {
                                             "Host startup protection is active",
                                         )
                                     HookEntry.log("CRASH_GUARD blocked " + p.packageName)
-                                    return@whenPrepared
+                                    return@install
                                 }
                                 if (LAUNCHER == p.packageName) {
                                     attachLauncher(p, app)
                                     if (initialized) scheduleHealthy(guard, SystemClock.uptimeMillis() + 90_000L)
                                 } else if ("com.android.systemui" == p.packageName) {
-                                    SystemUiCodeRuntime.start(app, p.classLoader, guard)
+                                    SystemUiCodeRuntime.start(app, p.classLoader, guard, clockOnly = clockOnly)
                                 } else {
                                     AuxiliaryHostRuntime.start(app, p.classLoader, guard)
                                 }
@@ -573,6 +604,8 @@ class HookEntry : XposedModule() {
                                 HookEntry.log("HOST_DISABLED " + t)
                             }
                         }
+                        if (systemUi) DexSymbols.whenDiscovered(app, install)
+                        else DexSymbols.whenPrepared(app, requireProof = !reviewed, action = install)
                     }
                     if (p.packageName == HookEntry.LAUNCHER) {
                         HostStartupGate.whenUnlocked(app) { activity ->
@@ -603,10 +636,12 @@ class HookEntry : XposedModule() {
         launcherWorker = worker
         worker.handler.post {
             val proof = runCatching { HomeUnlockMotion.discover(app.applicationInfo.sourceDir) }
+            val verifiedPages = hasNamedWallpaperContract(app)
             launcherMain.post activate@{
                 if (launcherRetired) return@activate
                 legacyUnlockProof = proof.getOrNull()
-                if (!legacyUnlockProof.isNullOrEmpty()) {
+                legacyPagesVerified = verifiedPages
+                if (!legacyUnlockProof.isNullOrEmpty() || legacyPagesVerified) {
                     runCatching { attachLauncher(target, app) }.onFailure { error ->
                         log("HOME_UNLOCK_COMPATIBILITY ${error.javaClass.simpleName}")
                     }
@@ -615,13 +650,17 @@ class HookEntry : XposedModule() {
                     scheduleHealthy(guard, SystemClock.uptimeMillis() + 90_000L)
                 } else {
                     guard.healthy()
-                    HostStatus.report(app, "UNSUPPORTED", "No verified Home unlock contract")
+                    HostStatus.report(app, "UNSUPPORTED", "No verified Home feature contract")
                     launcherWorker = null
                     worker.close()
                 }
             }
         }
     }
+
+    private fun hasNamedWallpaperContract(app: Application): Boolean = runCatching {
+        DexEvidence.verifyScrollContract(app.applicationInfo.sourceDir, PageBridge.WORKSPACE)
+    }.onFailure { log("PAGE_UNSUPPORTED ${it.javaClass.simpleName}: ${it.message}") }.isSuccess
 
     private fun isVerifiedAndroid17Target(loader: ClassLoader?): Boolean =
         Build.VERSION.SDK_INT == 37 && "samsung".equals(Build.MANUFACTURER, ignoreCase = true) &&

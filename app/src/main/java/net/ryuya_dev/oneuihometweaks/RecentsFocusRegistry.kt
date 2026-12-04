@@ -25,12 +25,15 @@ class RecentsFocusRegistry(context: Context) {
         val candidate: IBinder? = if (data == null) null else data.getBinder("backend")
         require(!(candidate == null || !candidate.isBinderAlive())) { "Live backend required" }
         val transport = data?.getBoolean(RecentsFocusWire.TASK_MANAGER) == true
-        val status = RecentsFocusWire.call(candidate, RecentsFocusWire.STATUS, null, transport)
+        val previous = backend
+        val status = checkNotNull(RecentsFocusWire.call(candidate, RecentsFocusWire.STATUS, null, transport))
+        val current = syncFocusMode(candidate, transport, status)
+        syncLauncherRetention(candidate, transport, current)
         backend = candidate
         viaTaskManager = transport
-        syncLauncherRetention(candidate, transport, status)
         val result = Bundle()
         result.putBinder("anchor", anchor)
+        result.putBoolean("changed", previous != candidate || current !== status)
         return result
     }
 
@@ -49,9 +52,23 @@ class RecentsFocusRegistry(context: Context) {
 
     @Synchronized
     fun apply(): Bundle? {
-        if (backend == null) return status()
+        val endpoint = backend ?: return status()
+        val transport = viaTaskManager
+        try {
+            val status = RecentsFocusWire.call(endpoint, RecentsFocusWire.STATUS, null, transport)
+            return syncLauncherRetention(endpoint, transport, syncFocusMode(endpoint, transport, status))
+        } catch (_: Exception) {
+            backend = null
+            return status()
+        }
+    }
+
+    private fun syncFocusMode(endpoint: IBinder, transport: Boolean, status: Bundle?): Bundle? {
+        if (status == null || status.getString("state") !in setOf("disarmed", "ready", "state-dispatched")) {
+            return status
+        }
         val p = context.getSharedPreferences(ConfigProvider.PREFS, Context.MODE_PRIVATE)
-        val mode: Int =
+        val mode =
             if (
                 p.getBoolean("enabled", true) &&
                     p.getBoolean("home_enabled", true) &&
@@ -59,20 +76,13 @@ class RecentsFocusRegistry(context: Context) {
             )
                 RecentsFocusPolicy.mode(p.getInt("recents_focus_mode", 0))
             else 0
-        val data = Bundle()
-        data.putInt("mode", mode)
-        try {
-            val reply = RecentsFocusWire.call(
-                backend!!,
-                if (mode == 0) RecentsFocusWire.STOP else RecentsFocusWire.ARM,
-                data,
-                viaTaskManager,
-            )
-            return syncLauncherRetention(backend!!, viaTaskManager, reply)
-        } catch (ignored: Exception) {
-            backend = null
-            return status()
-        }
+        if (!status.containsKey("mode") || status.getInt("mode") == mode) return status
+        return RecentsFocusWire.call(
+            endpoint,
+            if (mode == 0) RecentsFocusWire.STOP else RecentsFocusWire.ARM,
+            Bundle().apply { putInt("mode", mode) },
+            transport,
+        )
     }
 
     private fun syncLauncherRetention(endpoint: IBinder, transport: Boolean, status: Bundle?): Bundle? {

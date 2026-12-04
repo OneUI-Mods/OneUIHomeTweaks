@@ -1,6 +1,8 @@
 package net.ryuya_dev.oneuihometweaks.compat
 
 import net.ryuya_dev.oneuihometweaks.BuildConfig
+import net.ryuya_dev.oneuihometweaks.ClockDateDiscovery
+import org.luckypray.dexkit.DexKitBridge
 import android.content.*
 import android.database.Cursor
 import android.net.Uri
@@ -72,8 +74,19 @@ class DexKitProvider : ContentProvider() {
                     val result =
                         store.readOrExplore(generation) {
                             discoveryStarts.incrementAndGet()
-                            val profiles = catalog().getJSONArray("profiles")
                             val output = linkedMapOf<String, String?>()
+                            val systemUi = pkg == "com.android.systemui"
+                            if (systemUi) {
+                                val proof = runCatching {
+                                    DexKitNative.load()
+                                    DexKitBridge.create(files.first().path).use { bridge ->
+                                        bridge.setThreadNum(2)
+                                        ClockDateDiscovery.resolve(bridge)
+                                    }
+                                }.getOrDefault(false)
+                                output[ClockDateDiscovery.PROOF] = proof.toString()
+                            }
+                            val profiles = catalog().getJSONArray("profiles")
                             var matchedProfile = false
                             for (i in 0 until profiles.length()) {
                                 val profile = profiles.getJSONObject(i)
@@ -85,14 +98,18 @@ class DexKitProvider : ContentProvider() {
                                 // A profile describes the complete base APK. A previously unknown
                                 // split is not guessed; its classes remain on their existing
                                 // guards.
-                                val resolved = DexKitEngine.explore(files.first(), profile)
+                                val resolved = if (systemUi) {
+                                    runCatching { DexKitEngine.explore(files.first(), profile) }.getOrElse {
+                                        DexKitConfig.CLASSES_BY_TARGET[pkg].orEmpty().associate { "C:$it" to null }
+                                    }
+                                } else DexKitEngine.explore(files.first(), profile)
                                 for ((key, value) in resolved) {
                                     if (!output.containsKey(key)) output[key] = value
                                     else if (output[key] != value) output[key] = null
                                 }
                                 matchedProfile = true
                             }
-                            check(matchedProfile) { "No reviewed Android profile" }
+                            check(systemUi || matchedProfile) { "No reviewed Android profile" }
                             output
                         }
                     results[pkg] = generation to result

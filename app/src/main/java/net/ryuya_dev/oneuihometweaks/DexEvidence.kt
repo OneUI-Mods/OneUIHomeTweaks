@@ -89,6 +89,17 @@ object DexEvidence {
         return found.size
     }
 
+    private const val RECENTS_ACTION = "com.honeyspace.gesture.recentsanimation.RecentsAnimationAction"
+
+    internal fun recentsStartCallers(bridge: DexKitBridge): List<MethodData> {
+        val start = callers(bridge, RECENTS_ACTION, "start") +
+            callers(bridge, RECENTS_ACTION, "start\$default")
+        check(start.any { method ->
+            method.className.startsWith("com.honeyspace.gesture.") && method.className != RECENTS_ACTION
+        }) { "Missing native Recents start call" }
+        return start
+    }
+
     @JvmStatic
     fun deoptimizeRecentsLiveCalls(
         apk: String?,
@@ -96,11 +107,11 @@ object DexEvidence {
         targets: MutableList<Method?>,
     ) {
         val identities =
-            targets.map { requireNotNull(it).let { m -> m.declaringClass.name to m.name } } +
-                ("com.honeyspace.gesture.recentsanimation.RecentsAnimationAction" to "start")
+            targets.map { requireNotNull(it).let { m -> m.declaringClass.name to m.name } }
         val values =
-            cached(apk, "recents-live-v2:" + identities.sortedBy { it.toString() }) { bridge ->
-                records(identities.flatMap { (owner, method) -> callers(bridge, owner, method) })
+            cached(apk, "recents-live-v3:" + identities.sortedBy { it.toString() }) { bridge ->
+                val start = recentsStartCallers(bridge)
+                records(start + identities.flatMap { (owner, method) -> callers(bridge, owner, method) })
             }
         val found =
             members(values, loader, constructors = false, concreteOnly = false) +
@@ -263,7 +274,7 @@ object DexEvidence {
 
     @JvmField var workspaceVerified = false
 
-    private fun scrollVerified(bridge: DexKitBridge, type: String): Boolean =
+    internal fun scrollVerified(bridge: DexKitBridge, type: String): Boolean =
         bridge.getClassData(type)?.methods.orEmpty().any { method ->
             method.name == "notifyScrollX" &&
                 method.invokes.any {

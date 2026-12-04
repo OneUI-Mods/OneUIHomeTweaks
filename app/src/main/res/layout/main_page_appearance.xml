@@ -14,7 +14,7 @@
       android:accessibilityHeading="true" />
 
     <!-- Sub-screens: one grouped list instead of two oversized tonal slabs. -->
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
+    <com.google.android.material.card.MaterialCardView android:id="@+id/appearance_links" style="@style/TweaksCard">
       <LinearLayout style="@style/TweaksListBody">
         <com.google.android.material.button.MaterialButton
           android:id="@+id/quick_panel_settings"
@@ -55,7 +55,7 @@
     </com.google.android.material.card.MaterialCardView>
 
     <!-- Volume panel -->
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
+    <com.google.android.material.card.MaterialCardView android:id="@+id/appearance_volume" style="@style/TweaksCard">
       <LinearLayout
         style="@style/TweaksCardBody"
         android:paddingTop="16dp"
@@ -94,7 +94,7 @@
     </com.google.android.material.card.MaterialCardView>
 
     <!-- Wallpaper and style -->
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
+    <com.google.android.material.card.MaterialCardView android:id="@+id/appearance_preview_card" style="@style/TweaksCard">
       <LinearLayout
         style="@style/TweaksCardBody"
         android:paddingBottom="6dp">

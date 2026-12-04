@@ -3,7 +3,6 @@ package net.ryuya_dev.oneuihometweaks
 import android.content.Context
 import android.database.ContentObserver
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -11,15 +10,12 @@ import android.text.SpannableStringBuilder
 import android.view.View
 import android.widget.TextView
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
-import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
-import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.ArrayList
 import java.util.WeakHashMap
 import kotlin.concurrent.Volatile
 import kotlin.jvm.JvmStatic
-import kotlin.math.log
 
 /* Reorders only the date that the native status-bar clock already chose to display. */
 class ClockDateHooks {
@@ -40,36 +36,28 @@ class ClockDateHooks {
     fun install(app: Context, loader: ClassLoader?) {
         context = app
         try {
-            // This feature uses the verified firmware contract, independently of launcher/volume
-            // hooks.
-            if (!HookCompatibility.matchesClockDateBuild(Build.VERSION.SDK_INT, Build.DISPLAY))
-                throw UnsupportedOperationException("Unverified SystemUI build")
-            val clock =
-                DexSymbols.findClass(
-                    "com.android.systemui.statusbar.policy.QSClockIndicatorView",
-                    false,
-                    loader,
-                )
-            val sound =
-                DexSymbols.findClass(
-                    "com.android.systemui.statusbar.policy.QSClockBellSound",
-                    false,
-                    loader,
-                )
-            if (!TextView::class.java.isAssignableFrom(clock))
-                throw UnsupportedOperationException("Clock type changed")
-            notifyTime = clock.compatibleDeclaredMethod("notifyTimeChanged", sound)
-            dateText = clock.compatibleDeclaredMethod("getDateText", sound)
-            lastSound = clock.compatibleDeclaredField("lastQSClockBellSound")
-            timeText = sound.compatibleDeclaredField("TimeText")
-            spokenTime = sound.compatibleDeclaredField("TimeContentDescription")
+            if (!DexSymbols.hasFeatureProof(loader, ClockDateDiscovery.PROOF))
+                throw UnsupportedOperationException("Clock date DEX contract absent")
+            val clock = Class.forName(ClockDateDiscovery.CLOCK, false, loader)
+            val sound = Class.forName(ClockDateDiscovery.SOUND, false, loader)
+            if (!TextView::class.java.isAssignableFrom(clock) || clock.classLoader !== loader ||
+                sound.classLoader !== loader
+            ) throw UnsupportedOperationException("Clock class loader or view type changed")
+            notifyTime = clock.getDeclaredMethod("notifyTimeChanged", sound)
+            dateText = clock.getDeclaredMethod("getDateText", sound)
+            lastSound = clock.getDeclaredField("lastQSClockBellSound")
+            timeText = sound.getDeclaredField("TimeText")
+            spokenTime = sound.getDeclaredField("TimeContentDescription")
             if (
-                dateText!!.getReturnType() != String::class.java ||
+                notifyTime!!.returnType != Void.TYPE ||
+                    dateText!!.returnType != String::class.java ||
                     lastSound!!.getType() != sound ||
                     timeText!!.getType() != String::class.java ||
                     spokenTime!!.getType() != String::class.java
             )
                 throw UnsupportedOperationException("Clock date contract changed")
+            listOf(notifyTime, dateText, lastSound, timeText, spokenTime)
+                .forEach { requireNotNull(it).isAccessible = true }
             hooks.add(
                 ModernHook.hookMethod(
                     notifyTime!!,
@@ -94,7 +82,7 @@ class ClockDateHooks {
             )
             hooks.add(
                 ModernHook.hookMethod(
-                    clock.compatibleDeclaredMethod("onAttachedToWindow"),
+                    clock.getDeclaredMethod("onAttachedToWindow"),
                     object : ModernHook.Callback() {
                         override fun afterHookedMethod(p: ModernHook.Param) {
                             if (failed || p.hasThrowable()) return

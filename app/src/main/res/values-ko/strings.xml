@@ -109,7 +109,7 @@
   <string name="focus_native">기본값(MultiStar 설정)</string>
   <string name="focus_notify">포커스 상실 알림</string>
   <string name="focus_preserve">포커스 상실 알림 억제</string>
-  <string name="recents_focus_note">실험 기능입니다. One UI Home과 Android 시스템 범위가 필요합니다. 게임별 범위 추가는 필요하지 않습니다. 백엔드 로드 후 활성화하세요. 시스템 프로세스 재시작 후 수동으로 다시 활성화해야 합니다. 최근 앱 제스처 및 화면의 마지막 라이브 앱에만 적용되며 안전을 위해 10분 후 해제됩니다. 알림으로 앱의 렌더링도 멈출 수 있습니다. 알림 억제는 MultiStar의 포커스 유지가 이미 켜져 있어야 합니다. 모드 변경은 다음 제스처부터 적용됩니다.</string>
+  <string name="recents_focus_note">One UI Home과 Android 시스템 범위가 필요합니다. 둘 다 연결되면 설정이 적용됩니다. 최근 앱 화면의 마지막 라이브 앱에만 한 번에 최대 10분간 적용됩니다. 일부 앱은 알림을 받으면 멈춥니다. 알림 억제에는 MultiStar의 포커스 유지가 필요합니다.</string>
   <string name="focus_activate">현재 시스템 세션에서 활성화</string>
   <string name="focus_backend_missing">Android 백엔드가 로드되지 않음</string>
   <string name="focus_disarmed">활성화 필요</string>

@@ -109,7 +109,7 @@
   <string name="focus_native">Standard (follow MultiStar)</string>
   <string name="focus_notify">Notify focus loss</string>
   <string name="focus_preserve">Suppress focus loss</string>
-  <string name="recents_focus_note">Experimental. Requires the Android system scope, in addition to One UI Home. No game scopes are needed. Enable after the backend has loaded. After a system process restart, enable again manually. Applies only to the last live app during the Recents gesture and screen. Ends after ten minutes as a safety limit. Games may stop rendering when notified. The suppress option requires native MultiStar focus retention to already be enabled. Mode changes take effect on the next gesture.</string>
+  <string name="recents_focus_note">Requires One UI Home and the Android system scope. Your choice applies once both are connected. It affects only the last live app in Recents, with a ten-minute limit per session. Some apps pause when notified. Suppression requires MultiStar focus retention.</string>
   <string name="focus_activate">Enable for this system session</string>
   <string name="focus_backend_missing">Android backend not loaded</string>
   <string name="focus_disarmed">Enable required</string>

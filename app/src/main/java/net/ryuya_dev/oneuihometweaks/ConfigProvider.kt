@@ -200,7 +200,9 @@ class ConfigProvider : ContentProvider() {
         if ("focus_register" == method) {
             if (HookEntry.LAUNCHER != hostCaller()) throw SecurityException("Launcher only")
             try {
-                return focus!!.register(extras)
+                return focus!!.register(extras).also {
+                    if (it.getBoolean("changed")) context!!.contentResolver.notifyChange(STATUS_URI!!, null)
+                }
             } catch (error: Exception) {
                 throw IllegalStateException("Focus backend unavailable", error)
             }

@@ -28,7 +28,7 @@ import kotlin.math.round
 /* Sends standard launcher offsets; never synthesizes swipe gestures in the wallpaper. */
 class PageBridge {
     companion object {
-        private const val WORKSPACE = "com.honeyspace.ui.honeypots.workspace.presentation.WorkspaceFastRecyclerView"
+        internal const val WORKSPACE = "com.honeyspace.ui.honeypots.workspace.presentation.WorkspaceFastRecyclerView"
     }
 
     @Volatile private var enabled: Boolean = false

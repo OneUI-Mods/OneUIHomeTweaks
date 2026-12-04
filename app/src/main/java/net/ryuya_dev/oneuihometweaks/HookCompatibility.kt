@@ -77,20 +77,6 @@ object HookCompatibility {
         }
     }
 
-    // BZK6 was reviewed for these contracts separately from platform-wide optimizations.
-    fun matchesClockDateBuild(sdk: Int, display: String?): Boolean =
-        matchesClockBuild(sdk, display) || (sdk == 37 && display == Android17Hooks.BZK6_BUILD)
-
-    fun supportsLiveRecents(
-        sdk: Int,
-        manufacturer: String?,
-        model: String?,
-        device: String?,
-        display: String?,
-    ): Boolean = supports(sdk, manufacturer, model, device, display) ||
-        (sdk == 37 && display == Android17Hooks.BZK6_BUILD &&
-            "samsung".equals(manufacturer, ignoreCase = true) && model == "SM-S948Q" && device == "m3q")
-
     fun supportsRecentsFocusBackend(sdk: Int, fingerprint: String?): Boolean =
         supportsRecentsFocus(sdk, fingerprint) || (sdk == 37 && fingerprint == Android17Hooks.BZK6_FINGERPRINT)
 

@@ -11,7 +11,7 @@ internal object DexKitConfig {
     const val VOLUMESTAR_RULE = "volumestar-v3"
     val FEATURE_PREFIXES =
         setOf<String>(
-            "recents-live-v2:",
+            "recents-live-v3:",
             "captured-emitter-v2:",
             "layout-v2:",
             LAYOUT_RULE,
@@ -558,6 +558,7 @@ internal object DexKitConfig {
         )
     val PROFILE_PACKAGES =
         mapOf(
+            35 to setOf("com.android.systemui"),
             36 to
                 setOf(
                     "com.android.systemui",

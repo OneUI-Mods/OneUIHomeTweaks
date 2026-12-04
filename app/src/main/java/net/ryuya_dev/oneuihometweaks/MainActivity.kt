@@ -122,14 +122,13 @@ class MainActivity : AppCompatActivity() {
         bindSwitch(root, R.id.master, "enabled", updateFocus = !olderHome)
 
         val navigation = requireViewById<BottomNavigationView>(R.id.navigation)
-        if (olderHome) navigation.menu.findItem(Tab.APPEARANCE.item).isVisible = false
         navigation.setOnItemSelectedListener { item ->
             val tab = Tab.entries.firstOrNull { it.item == item.itemId } ?: return@setOnItemSelectedListener false
             showPage(tab)
             true
         }
         val saved = Tab.entries[prefs.getInt("selected_tab", 0).coerceIn(Tab.entries.indices)]
-        val selected = if (olderHome && saved == Tab.APPEARANCE) Tab.HOME else saved
+        val selected = saved
         navigation.selectedItemId = selected.item
         if (currentTab == null) showPage(selected)
         contentResolver.registerContentObserver(ConfigProvider.STATUS_URI!!, false, reports)
@@ -161,12 +160,16 @@ class MainActivity : AppCompatActivity() {
         if (HomeUnlockMotion.usesLauncherOnly()) {
             val card = page.requireViewById<View>(R.id.home_unlock_motion_card)
             (card.parent as ViewGroup).children.forEach { child ->
-                child.visibility = if (child === card || child.id == R.id.home_heading) View.VISIBLE else View.GONE
+                child.visibility = if (child === card || child.id == R.id.home_heading ||
+                    child.id == R.id.wallpaper_pages_card || child.id == R.id.home_scope_card)
+                    View.VISIBLE else View.GONE
             }
             val control = page.requireViewById<MaterialSwitch>(R.id.home_unlock_motion)
             control.isEnabled = HomeUnlockMotion.supportsDevice()
             bindSwitch(page, R.id.home_unlock_motion, HomeUnlockMotion.KEY, HomeUnlockMotion.DEFAULT_ENABLED)
             page.requireViewById<TextView>(R.id.home_unlock_motion_note).setText(R.string.home_unlock_motion_older_note)
+            bindSwitch(page, R.id.home_enabled, "home_enabled")
+            bindSwitch(page, R.id.pages, "pages")
             return
         }
         val preview = page.requireViewById<HomeAppearancePreview>(R.id.appearance_preview)
@@ -222,6 +225,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindAppearance(page: View) {
+        if (HomeUnlockMotion.usesLauncherOnly()) {
+            for (id in intArrayOf(R.id.appearance_links, R.id.appearance_volume, R.id.appearance_preview_card,
+                R.id.interaction_refresh, R.id.interaction_refresh_hint)) {
+                page.requireViewById<View>(id).visibility = View.GONE
+            }
+            bindSwitch(page, R.id.systemui_enabled, "systemui_enabled")
+            bindSwitch(page, R.id.clock_date_left, "clock_date_left", default = false)
+            bindInfo(page, R.id.clock_date_info, R.string.clock_date_left, R.string.clock_date_left_note)
+            return
+        }
         page.requireViewById<View>(R.id.quick_panel_settings).setOnClickListener {
             startActivity(Intent(this, QuickPanelActivity::class.java))
         }
@@ -423,7 +436,8 @@ class MainActivity : AppCompatActivity() {
         val settings = focusSettings()
         renderFocus(settings)
         nextFocusStatus = settings.takeIf {
-            (currentTab == Tab.HOME && it.retainsLauncher) || (currentTab == Tab.STATUS && it.focus)
+            (currentTab == Tab.HOME && (it.focus || it.retainsLauncher)) ||
+                (currentTab == Tab.STATUS && it.focus)
         }
         readNextFocusStatus()
     }
@@ -454,7 +468,11 @@ class MainActivity : AppCompatActivity() {
         val reply = result?.reply
         when (currentTab) {
             Tab.HOME -> {
-                activateFocus?.isEnabled = settings.focus
+                activateFocus?.apply {
+                    val needsRetry = settings.focus && reply?.getString("state") == "disarmed"
+                    visibility = if (needsRetry) View.VISIBLE else View.GONE
+                    isEnabled = needsRetry
+                }
                 homeStatus?.let { status ->
                     val shown = settings.retainsLauncher
                     val visibility = if (shown) View.VISIBLE else View.GONE
