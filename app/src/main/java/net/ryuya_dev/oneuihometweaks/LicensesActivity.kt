@@ -15,11 +15,14 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsCompat.Type
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.color.MaterialColors
-import java.io.ByteArrayOutputStream
+import com.google.android.material.tabs.TabLayout
 import java.io.IOException
-import java.nio.charset.StandardCharsets
 
 class LicensesActivity : AppCompatActivity() {
+    private var selectedLicense = 0
+    private lateinit var reader: ScrollView
+    private var scrollPositions = IntArray(2)
+
     public override fun onCreate(saved: Bundle?) {
         AppUiTheme.apply(this)
         super.onCreate(saved)
@@ -38,7 +41,12 @@ class LicensesActivity : AppCompatActivity() {
         bar.setNavigationContentDescription(R.string.back)
         bar.setNavigationOnClickListener(OnClickListener { v: View? -> finish() })
         root.addView(bar)
+        val tabs = TabLayout(this)
+        tabs.addTab(tabs.newTab().setText(R.string.own_license))
+        tabs.addTab(tabs.newTab().setText(R.string.license_third_party_notices))
+        root.addView(tabs)
         val scroll = ScrollView(this)
+        reader = scroll
         val text = TextView(this)
         text.setTextIsSelectable(true)
         text.setLineSpacing(4 * resources.displayMetrics.density, 1f)
@@ -74,28 +82,36 @@ class LicensesActivity : AppCompatActivity() {
             },
         )
         ViewCompat.requestApplyInsets(frame)
-        try {
-            text.setText(
-                (getString(R.string.own_license) +
-                    "\n\n" +
-                    asset("APP_LICENSE.txt") +
-                    "\n\n" +
-                    asset("THIRD_PARTY_NOTICES.txt"))
-            )
-        } catch (e: IOException) {
-            text.setText(R.string.license_unavailable)
+        selectedLicense = saved?.getInt("license_page")?.coerceIn(0, 1) ?: 0
+        scrollPositions = saved?.getIntArray("license_scroll")?.takeIf { it.size == 2 } ?: IntArray(2)
+        val names = listOf("APP_LICENSE.txt", "THIRD_PARTY_NOTICES.txt")
+        fun render(page: Int) {
+            text.text = try {
+                assets.open(names[page]).bufferedReader().use { it.readText() }
+            } catch (_: IOException) {
+                getString(R.string.license_unavailable)
+            }
+            scroll.post { if (page == selectedLicense) scroll.scrollTo(0, scrollPositions[page]) }
         }
+        tabs.selectTab(tabs.getTabAt(selectedLicense))
+        render(selectedLicense)
+        tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+            override fun onTabSelected(tab: TabLayout.Tab) {
+                scrollPositions[selectedLicense] = scroll.scrollY
+                selectedLicense = tab.position
+                render(selectedLicense)
+            }
+            override fun onTabUnselected(tab: TabLayout.Tab) = Unit
+            override fun onTabReselected(tab: TabLayout.Tab) = Unit
+        })
     }
 
-    @Throws(IOException::class)
-    private fun asset(name: String?): String? {
-        getAssets().open(name!!).use { stream ->
-            ByteArrayOutputStream().use { out ->
-                val b = ByteArray(4096)
-                var n: Int
-                while ((stream.read(b).also { n = it }) != -1) out.write(b, 0, n)
-                return String(out.toByteArray(), StandardCharsets.UTF_8)
-            }
+    override fun onSaveInstanceState(outState: Bundle) {
+        if (::reader.isInitialized) {
+            scrollPositions[selectedLicense] = reader.scrollY
+            outState.putInt("license_page", selectedLicense)
+            outState.putIntArray("license_scroll", scrollPositions)
         }
+        super.onSaveInstanceState(outState)
     }
 }
