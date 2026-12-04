@@ -198,7 +198,9 @@ class RecentsLiveTileHooks {
 
     @Throws(Exception::class)
     fun install(app: Context?, apk: String?, loader: ClassLoader?) {
-        check(HookCompatibility.isCurrentSupported()) { "Live tile requires renewed OS validation" }
+        check(HookCompatibility.supportsLiveRecents(
+            Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.MODEL, Build.DEVICE, Build.DISPLAY,
+        )) { "Live tile requires renewed OS validation" }
         val manager =
             RecentsLiveTileHooks.type(
                 loader,

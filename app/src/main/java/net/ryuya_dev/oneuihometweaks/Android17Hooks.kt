@@ -16,6 +16,9 @@ object Android17Hooks {
     const val BZJC_BUILD: String = "CP2A.260605.016.S948QOPU1BZJC"
     const val BZJC_FINGERPRINT: String =
         "samsung/m3qjpnw/m3q:17/CP2A.260605.016/S948QOPU1BZJC_SJP1BZJC:user/release-keys"
+    const val BZK6_BUILD: String = "CP2A.260605.016.S948QOPS1BZK6"
+    const val BZK6_FINGERPRINT: String =
+        "samsung/m3qjpnw/m3q:17/CP2A.260605.016/S948QOPS1BZK6_SJP1BZK6:user/release-keys"
     const val CANDIDATE_FIRMWARE: String = "S948QOPU1BZI9"
 
     fun matchesBuild(display: String?): Boolean = display == BUILD || display == BZJC_BUILD

@@ -626,8 +626,11 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
         }
 
         fun install(loader: ClassLoader, previous: Array<*> = emptyArray<Any>()): Boolean {
-            if (!HookCompatibility.supportsRecentsFocus(Build.VERSION.SDK_INT, Build.FINGERPRINT) ||
-                Process.myUid() != 1000) return false
+            val sdk = Build.VERSION.SDK_INT
+            val fingerprint = Build.FINGERPRINT
+            if (!HookCompatibility.supportsRecentsFocusBackend(sdk, fingerprint) ||
+                Process.myUid() != Process.SYSTEM_UID) return false
+            val reviewedStock = HookCompatibility.supportsRecentsFocus(sdk, fingerprint)
             val scope = SystemUiHookScope { HookEntry.log("RECENTS_FOCUS_SCOPE $it") }
             try {
                 SystemUiHookScopes.bind(scope) {
@@ -648,10 +651,12 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
                         instance = backend
                     }
                     installDispatch(loader)
-                    if (BuildConfig.STOCK_BATTERY_PASS_THROUGH_LOCK) StockBatteryLockHooks.install(loader)
-                    if (BuildConfig.STOCK_SNAPSHOT_CACHE_TRIM) StockSnapshotCacheTrim.install(loader)
-                    if (BuildConfig.STOCK_WIDGET_SIZE_SAVE_BATCH) StockWidgetSaveHooks.install(loader)
-                    if (BuildConfig.STOCK_WIDGET_BROADCAST_WORKER) StockWidgetBroadcastHooks.install(loader)
+                    if (reviewedStock) {
+                        if (BuildConfig.STOCK_BATTERY_PASS_THROUGH_LOCK) StockBatteryLockHooks.install(loader)
+                        if (BuildConfig.STOCK_SNAPSHOT_CACHE_TRIM) StockSnapshotCacheTrim.install(loader)
+                        if (BuildConfig.STOCK_WIDGET_SIZE_SAVE_BATCH) StockWidgetSaveHooks.install(loader)
+                        if (BuildConfig.STOCK_WIDGET_BROADCAST_WORKER) StockWidgetBroadcastHooks.install(loader)
+                    }
                 }
                 check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
             } catch (error: Throwable) {

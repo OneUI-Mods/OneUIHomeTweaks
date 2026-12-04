@@ -71,6 +71,20 @@ open class HookCompatibilityTest {
     }
 
     @Test
+    open fun bzk6EnablesOnlyTheReviewedClockAndRecentsContracts() {
+        val build = Android17Hooks.BZK6_BUILD
+        val fingerprint = Android17Hooks.BZK6_FINGERPRINT
+        assertTrue(HookCompatibility.matchesClockDateBuild(37, build))
+        assertTrue(HookCompatibility.supportsLiveRecents(37, "samsung", "SM-S948Q", "m3q", build))
+        assertTrue(HookCompatibility.supportsRecentsFocusBackend(37, fingerprint))
+        assertFalse(HookCompatibility.matchesClockDateBuild(36, build))
+        assertFalse(HookCompatibility.supportsLiveRecents(37, "samsung", "SM-S948Q", "other", build))
+        assertFalse(HookCompatibility.supportsRecentsFocusBackend(37, fingerprint.replace("SJP", "DCM")))
+        assertFalse(HookCompatibility.matchesClockBuild(37, build))
+        assertFalse(HookCompatibility.supportsRecentsFocus(37, fingerprint))
+    }
+
+    @Test
     open fun launcherArtifactsNeverCrossMatchVersions() {
         assertTrue(HookCompatibility.matchesLauncherVersion(36, 1750305027L))
         assertTrue(HookCompatibility.matchesLauncherVersion(37, 1800705053L))

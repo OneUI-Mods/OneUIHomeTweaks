@@ -42,7 +42,7 @@ class ClockDateHooks {
         try {
             // This feature uses the verified firmware contract, independently of launcher/volume
             // hooks.
-            if (!HookCompatibility.matchesClockBuild(Build.VERSION.SDK_INT, Build.DISPLAY))
+            if (!HookCompatibility.matchesClockDateBuild(Build.VERSION.SDK_INT, Build.DISPLAY))
                 throw UnsupportedOperationException("Unverified SystemUI build")
             val clock =
                 DexSymbols.findClass(
@@ -249,7 +249,7 @@ class ClockDateHooks {
         val next: String = state + ":" + detail
         if (next == lastReport) return
         lastReport = next
-        HostStatus.reportFeature(context, "clock_date", state, detail)
+        HostStatus.reportFeature(context, "clock_date", state, detail, BuildConfig.VERSION_CODE)
         HookEntry.log("CLOCK_DATE " + next)
     }
 
