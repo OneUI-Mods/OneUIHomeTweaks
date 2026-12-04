@@ -17,7 +17,7 @@
   <string name="volume_light">Light</string>
   <string name="volume_dark">Dark</string>
   <string name="page_notifications">Notify wallpaper of page changes</string>
-  <string name="page_note">Send the real home page position through Android wallpaper offsets.</string>
+  <string name="page_note">Reports the actual home page position to live wallpapers through Android’s standard wallpaper offsets.</string>
   <string name="live_preview">Live wallpaper preview</string>
   <string name="preview_note">Use the live service in Wallpaper and style. Requires the Wallpaper and style scope.</string>
   <string name="save">Save and apply</string>
@@ -130,7 +130,7 @@
   <string name="icon_overlap_fix">Keep neighboring icons visible when closing apps</string>
   <string name="icon_overlap_fix_note">Corrects Home Up overlap detection so separate home icons do not disappear during the return animation. Icons actually placed over one another keep their original behavior. On by default; changes apply without reloading Home.</string>
     <string name="hide_circle_search">Hide Circle to Search from Recents</string>
-    <string name="hide_circle_search_note">Keep Circle to Search working while hiding its separate task. Regular Google and Lens tasks remain visible.</string>
+    <string name="hide_circle_search_note">Circle to Search keeps working; only its separate task is hidden. Regular Google and Lens tasks remain visible.</string>
   <string name="diy_avoid_widgets">Avoid placing DIY Home icons over widgets</string>
   <string name="diy_avoid_widgets_note">Existing overlaps are moved to open space when you visit a DIY Home page. If needed, app icons move to another page at their current size.</string>
   <string name="home_unlock_motion">Unlock animation</string>
