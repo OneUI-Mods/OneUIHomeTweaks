@@ -23,10 +23,41 @@
         <com.google.android.material.divider.MaterialDivider
           style="@style/TweaksListDivider"
           android:layout_marginStart="18dp" />
-        <com.google.android.material.button.MaterialButton
+        <LinearLayout
           android:id="@+id/glass_settings"
-          style="@style/TweaksNavRow"
-          android:text="@string/glass_title" />
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:minHeight="64dp"
+          android:paddingHorizontal="18dp"
+          android:gravity="center_vertical"
+          android:orientation="horizontal"
+          android:clickable="true"
+          android:focusable="true"
+          android:background="?attr/selectableItemBackground">
+          <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+            <TextView
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:text="@string/glass_title"
+              android:textAppearance="@style/TextAppearance.Material3.TitleMedium" />
+            <TextView
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:text="@string/glass_settings_location"
+              android:textAppearance="@style/TextAppearance.Material3.BodySmall"
+              android:textColor="?attr/colorOnSurfaceVariant" />
+          </LinearLayout>
+          <ImageView
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:src="@drawable/ic_open_in_new"
+            android:contentDescription="@string/glass_settings_location"
+            app:tint="?attr/colorOnSurfaceVariant" />
+        </LinearLayout>
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 

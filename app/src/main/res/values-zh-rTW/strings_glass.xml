@@ -1,4 +1,5 @@
 <resources>
     <string name="glass_title">Galaxy Glass Tools</string>
+    <string name="glass_settings_location">在 Galaxy Glass Tools 中設定</string>
     <string name="glass_moved">請安裝 Galaxy Glass Tools。</string>
 </resources>
