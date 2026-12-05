@@ -86,10 +86,22 @@ class LicensesActivity : AppCompatActivity() {
         scrollPositions = saved?.getIntArray("license_scroll")?.takeIf { it.size == 2 } ?: IntArray(2)
         val names = listOf("APP_LICENSE.txt", "THIRD_PARTY_NOTICES.txt")
         fun render(page: Int) {
-            text.text = try {
+            val original = try {
                 assets.open(names[page]).bufferedReader().use { it.readText() }
             } catch (_: IOException) {
-                getString(R.string.license_unavailable)
+                null
+            }
+            text.text = original ?: getString(R.string.license_unavailable)
+            bar.menu.clear()
+            if (original != null) {
+                bar.menu.add(android.R.string.copy).setOnMenuItemClickListener {
+                    getSystemService(android.content.ClipboardManager::class.java)
+                        ?.setPrimaryClip(android.content.ClipData.newPlainText(
+                            tabs.getTabAt(page)?.text ?: getString(R.string.license_title),
+                            original,
+                        ))
+                    true
+                }
             }
             scroll.post { if (page == selectedLicense) scroll.scrollTo(0, scrollPositions[page]) }
         }
