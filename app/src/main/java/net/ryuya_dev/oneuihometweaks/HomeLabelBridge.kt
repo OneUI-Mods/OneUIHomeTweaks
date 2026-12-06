@@ -693,8 +693,11 @@ class HomeLabelBridge {
     }
 
     private fun resourceName(view: View): String? {
+        val rawId = view.getId()
+        // 未設定ID（View.NO_ID=0xffffffff）や動的IDのJNIログ出力・NotFoundException多発を防ぐ。
+        if (rawId == View.NO_ID || (rawId ushr 24) == 0 || (rawId ushr 24) == 0xff) return null
         try {
-            return view.getResources().getResourceEntryName(view.getId())
+            return view.getResources().getResourceEntryName(rawId)
         } catch (ignored: NotFoundException) {
             return ""
         }

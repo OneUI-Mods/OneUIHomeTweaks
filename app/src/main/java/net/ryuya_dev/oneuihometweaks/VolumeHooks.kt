@@ -205,11 +205,13 @@ class VolumeHooks {
                     if (patternPrefix3 || original == null) return
                     try {
                         val ctx: Context? = p.args[1] as Context?
+                        val resId = p.args[0] as Int
                         if (
-                            ctx!!.getDisplay() == null ||
+                            (resId ushr 24) == 0 || (resId ushr 24) == 0xff ||
+                                ctx!!.getDisplay() == null ||
                                 ctx!!.getDisplay().getDisplayId() != 0 ||
                                 !foreground.contains(
-                                    ctx!!.getResources().getResourceEntryName(p.args[0] as Int)
+                                    ctx!!.getResources().getResourceEntryName(resId)
                                 )
                         )
                             return
