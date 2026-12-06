@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.app.Application
 import android.os.Build
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
+import net.ryuya_dev.oneuihometweaks.compat.OneUiSyntheticsDexResolvers
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 
 /** Sends the wakeup-end transaction queued by One UI Home's overlay blur listener. */
@@ -26,7 +27,8 @@ internal object LauncherEarlyWakeupHooks {
     }
 
     private fun installListener(loader: ClassLoader?) {
-        val listener = DexSymbols.findClass(OVERLAY_BLUR_END_LISTENER, loader)
+        val dex = OneUiSyntheticsDexResolvers.resolveLauncherSynthetics()
+        val listener = DexSymbols.findClass(dex?.wakeupListenerClass ?: OVERLAY_BLUR_END_LISTENER, loader)
         val surfaceTransaction = DexSymbols.findClass(
             "com.honeyspace.transition.utils.SurfaceTransaction", loader,
         )

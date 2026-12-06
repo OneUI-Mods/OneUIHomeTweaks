@@ -23,7 +23,7 @@ internal object SystemUiCodeRuntime {
         app: Application,
         loader: ClassLoader,
         guard: CrashGuard? = null,
-        healthDelay: Long = 90_000L,
+        healthDelay: Long = 15_000L,
         clockOnly: Boolean = false,
     ) {
         if (Looper.myLooper() !== main.looper) {

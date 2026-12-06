@@ -10,6 +10,7 @@ import android.view.Choreographer
 import android.view.SurfaceControl
 import android.view.animation.PathInterpolator
 import androidx.annotation.RequiresApi
+import net.ryuya_dev.oneuihometweaks.compat.OneUiSyntheticsDexResolvers
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicReference
@@ -61,11 +62,12 @@ internal object StockSurfaceAnimationHooks {
     }
 
     private fun installSplitDim(loader: ClassLoader, frames: StockFrameTransactions) {
+        val dex = OneUiSyntheticsDexResolvers.resolveStockSurfaceAnim()
         val listener = ModernHook.findClass(
-            "com.android.wm.shell.common.split.ResizingEffectPolicy\$\$ExternalSyntheticLambda0",
+            dex?.splitDimClass ?: "com.android.wm.shell.common.split.ResizingEffectPolicy\$\$ExternalSyntheticLambda0",
             loader,
         )
-        val surface = listener.animationField("f\$0", surfaceType)
+        val surface = listener.animationField(dex?.splitDimSurfaceField ?: "f\$0", surfaceType)
         val onUpdate = listener.compatibleDeclaredMethod("onAnimationUpdate", ValueAnimator::class.java)
         check(onUpdate.returnType == Void.TYPE)
         check(ValueAnimator.AnimatorUpdateListener::class.java.isAssignableFrom(listener))
@@ -81,13 +83,14 @@ internal object StockSurfaceAnimationHooks {
     }
 
     private fun installPipHome(loader: ClassLoader) {
+        val dex = OneUiSyntheticsDexResolvers.resolveLauncherSynthetics()
         val animator = ModernHook.findClass("com.honeyspace.transition.anim.SwipePipToHomeAnimator", loader)
         val launcherEnded = animator.animationField("mHasAnimationEnded", Boolean::class.javaPrimitiveType!!)
         val windowMap = animator.animationField("mHomeToWindowPositionMap", Matrix::class.java)
         val mappedBounds = animator.animationField("mCurrentBoundsF", RectF::class.java)
         val wallpaper = animator.animationField("mWallpaper", surfaceType)
         val listener = ModernHook.findClass(
-            "com.honeyspace.transition.anim.SwipePipToHomeAnimator\$2", loader,
+            dex?.pipListenerClass ?: "com.honeyspace.transition.anim.SwipePipToHomeAnimator\$2", loader,
         )
         val frameOwner = listener.animationField("this\$0", animator)
         val onUpdate = listener.compatibleDeclaredMethod("onUpdate", RectF::class.java, floatType)
@@ -131,8 +134,9 @@ internal object StockSurfaceAnimationHooks {
     }
 
     private fun installKeyguardScale(loader: ClassLoader, frames: StockFrameTransactions) {
+        val dex = OneUiSyntheticsDexResolvers.resolveStockSurfaceAnim()
         val listener = ModernHook.findClass(
-            "com.android.systemui.keyguard.KeyguardCustomAnimation\$startScaleAnimation\$1", loader,
+            dex?.keyguardScaleClass ?: "com.android.systemui.keyguard.KeyguardCustomAnimation\$startScaleAnimation\$1", loader,
         )
         val leash = listener.animationField("\$leash", surfaceType)
         val bounds = listener.animationField("\$windowBounds", Rect::class.java)

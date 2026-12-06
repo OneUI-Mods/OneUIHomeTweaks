@@ -3,6 +3,7 @@ package net.ryuya_dev.oneuihometweaks
 import android.os.Looper
 import android.os.Trace
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
+import net.ryuya_dev.oneuihometweaks.compat.OneUiSyntheticsDexResolvers
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
@@ -35,7 +36,8 @@ internal class LauncherFreeGridPageLoad {
             val background = repository.compatibleMethod("getDefaultDispatcher").apply { isAccessible = true }
             val selectPage = repository.compatibleDeclaredMethod("loadItemByLoadType", loadType, page, state, continuation)
             val loadPage = repository.compatibleDeclaredMethod("loadByPage", page, context, state, Boolean::class.javaPrimitiveType, continuation)
-            val makePageLoad = type("$name\$loadByPage\$2").getDeclaredConstructor(
+            val dex = OneUiSyntheticsDexResolvers.resolveLauncherSynthetics()
+            val makePageLoad = type(dex?.freeGridLoadPageClass ?: "$name\$loadByPage\$2").getDeclaredConstructor(
                 page, repository, context, Boolean::class.javaPrimitiveType, state, continuation,
             ).apply { isAccessible = true }
             val withContext = type("kotlinx.coroutines.BuildersKt")
@@ -43,7 +45,7 @@ internal class LauncherFreeGridPageLoad {
             check(block.isAssignableFrom(makePageLoad.declaringClass) && context.isAssignableFrom(background.returnType))
             check(Modifier.isStatic(withContext.modifiers) && loadPage.returnType == withContext.returnType)
             val bridge = repository.compatibleDeclaredMethod("access\$loadItemByLoadType", repository, loadType, page, state, continuation)
-            val collect = type("$name\$get\$1").compatibleDeclaredMethod("invokeSuspend", Any::class.java)
+            val collect = type(dex?.freeGridGetClass ?: "$name\$get\$1").compatibleDeclaredMethod("invokeSuspend", Any::class.java)
             check(ModernHook.deoptimize(selectPage) && ModernHook.deoptimize(bridge) && ModernHook.deoptimize(collect))
 
             val redirect = ModernHook.aroundMethod(loadPage, XposedInterface.PRIORITY_DEFAULT, XposedInterface.ExceptionMode.PASSTHROUGH) { chain ->

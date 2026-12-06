@@ -11,6 +11,7 @@ import android.os.Trace
 import android.os.UserHandle
 import android.view.View
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
+import net.ryuya_dev.oneuihometweaks.compat.OneUiSyntheticsDexResolvers
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
@@ -301,14 +302,18 @@ internal object LauncherLiveIconHooks {
 
     private fun deoptimizeSupplierCallers(loader: ClassLoader, supplier: Class<*>, host: String, folderObserver: Boolean) {
         try {
-            // These two BZI9 coroutine methods call the synthetic accessor instead of calling updateIcon directly.
+            val dex = if (folderObserver) OneUiSyntheticsDexResolvers.resolveLauncherSynthetics() else null
+            // LiveIconSupplier のコルーチン呼び出し元とフォルダオブザーバーを DexKit で解決して非最適化する。
             val accessor = supplier.getDeclaredMethod("access\$updateIcon", supplier, View::class.java)
-            val callers = listOf("\$get\$1\$1", "\$setUpdateJob\$1").map { suffix ->
-                DexSymbols.findClass(supplier.name + suffix, loader).getDeclaredMethod("invokeSuspend", Any::class.java)
+            val callerClasses = listOf(
+                dex?.liveIconGetCaller ?: (supplier.name + "\$get\$1\$1"),
+                dex?.liveIconJobCaller ?: (supplier.name + "\$setUpdateJob\$1"),
+            )
+            val callers = callerClasses.map { className ->
+                DexSymbols.findClass(className, loader).getDeclaredMethod("invokeSuspend", Any::class.java)
             }
-            // Only the launcher's own dex has the folder observer that calls the cache updater directly.
             val observer = if (folderObserver) {
-                listOf(DexSymbols.findClass("jb.b", loader).getDeclaredMethod("invoke", Any::class.java))
+                listOf(DexSymbols.findClass(dex?.liveIconFolderObserver ?: "jb.b", loader).getDeclaredMethod("invoke", Any::class.java))
             } else emptyList()
             val methods = callers + accessor + observer
             val deoptimized = methods.count(ModernHook::deoptimize)

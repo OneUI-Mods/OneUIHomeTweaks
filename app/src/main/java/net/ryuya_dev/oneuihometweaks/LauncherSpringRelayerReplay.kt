@@ -3,6 +3,7 @@ package net.ryuya_dev.oneuihometweaks
 import android.animation.ValueAnimator
 import android.graphics.RectF
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
+import net.ryuya_dev.oneuihometweaks.compat.OneUiSyntheticsDexResolvers
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.reflect.Field
@@ -40,7 +41,10 @@ internal class LauncherSpringRelayerReplay(val type: Class<*>, loader: ClassLoad
     private val start = spring.compatibleDeclaredMethod("start")
     private val cancel = spring.compatibleDeclaredMethod("cancel")
     private val animateAxis = spring.compatibleDeclaredMethod("animateToFinalPosition", Float::class.javaPrimitiveType)
-    val deliver = type.compatibleDeclaredMethod("postUpdate\$lambda\$0", type).apply { isAccessible = true }
+    val deliver = type.compatibleDeclaredMethod(
+        OneUiSyntheticsDexResolvers.resolveLauncherSynthetics()?.relayerDeliverMethod ?: "postUpdate\$lambda\$0",
+        type,
+    ).apply { isAccessible = true }
 
     fun snapshot(stock: Any): Snapshot? {
         val rect = rectAnimation.get(stock) ?: return null

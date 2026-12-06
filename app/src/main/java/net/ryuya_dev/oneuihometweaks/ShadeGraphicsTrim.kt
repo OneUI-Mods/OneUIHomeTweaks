@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.os.Trace
 import android.view.Display
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
+import net.ryuya_dev.oneuihometweaks.compat.OneUiSyntheticsDexResolvers
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 
@@ -29,9 +30,10 @@ internal object ShadeGraphicsTrim {
     }
 
     private fun installHooks(loader: ClassLoader) {
+        val dex = OneUiSyntheticsDexResolvers.resolveShadeGraphicsTrim()
         val shade = DexSymbols.findClass("com.android.systemui.shade.ShadeControllerImpl", loader)
         val closeShade = shade.compatibleDeclaredMethod("makeExpandedInvisible")
-        val displayId = shade.compatibleDeclaredMethod("getDisplayId\$2")
+        val displayId = shade.compatibleDeclaredMethod(dex?.displayIdMethod ?: "getDisplayId\$2")
         val expandedVisible = shade.compatibleDeclaredField("mExpandedVisible")
         val keyguard = shade.compatibleDeclaredField("mKeyguardStateController")
         val keyguardImpl = DexSymbols.findClass(

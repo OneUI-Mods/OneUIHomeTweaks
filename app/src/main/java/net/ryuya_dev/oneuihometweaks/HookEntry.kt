@@ -590,7 +590,7 @@ class HookEntry : XposedModule() {
                                 }
                                 if (LAUNCHER == p.packageName) {
                                     attachLauncher(p, app)
-                                    if (initialized) scheduleHealthy(guard, SystemClock.uptimeMillis() + 90_000L)
+                                    if (initialized) scheduleHealthy(guard, SystemClock.uptimeMillis() + 15_000L)
                                 } else if ("com.android.systemui" == p.packageName) {
                                     SystemUiCodeRuntime.start(app, p.classLoader, guard, clockOnly = clockOnly)
                                 } else {
@@ -648,7 +648,7 @@ class HookEntry : XposedModule() {
                     }
                 }
                 if (initialized) {
-                    scheduleHealthy(guard, SystemClock.uptimeMillis() + 90_000L)
+                    scheduleHealthy(guard, SystemClock.uptimeMillis() + 15_000L)
                 } else {
                     guard.healthy()
                     HostStatus.report(app, "UNSUPPORTED", "No verified Home feature contract")

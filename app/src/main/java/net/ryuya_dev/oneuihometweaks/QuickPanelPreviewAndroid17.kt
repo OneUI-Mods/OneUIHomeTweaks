@@ -11,6 +11,7 @@ import android.view.View.OnLayoutChangeListener
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
+import net.ryuya_dev.oneuihometweaks.compat.OneUiSyntheticsDexResolvers
 import net.ryuya_dev.oneuihometweaks.compat.compatibleField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleName
@@ -195,13 +196,14 @@ class QuickPanelPreviewAndroid17(
                 Any::class.java,
                 Boolean::class.javaPrimitiveType,
             )
+        val dex = OneUiSyntheticsDexResolvers.resolveQuickPanelA17()
         for (callSite in
             arrayOf<String>(
-                "IconProgressBarKt",
-                "IconProgressBarWithTileKt$\$ExternalSyntheticLambda0",
+                QuickPanelPreviewAndroid17.TILES + "IconProgressBarKt",
+                dex?.previewLambda ?: (QuickPanelPreviewAndroid17.TILES + "IconProgressBarWithTileKt\$\$ExternalSyntheticLambda0"),
             )) {
             for (method in
-                load(QuickPanelPreviewAndroid17.TILES + callSite)!!.getDeclaredMethods()) if (
+                load(callSite)!!.getDeclaredMethods()) if (
                 method.compatibleName() == "invoke" ||
                     method.compatibleName().startsWith("IconProgressBar-")
             )

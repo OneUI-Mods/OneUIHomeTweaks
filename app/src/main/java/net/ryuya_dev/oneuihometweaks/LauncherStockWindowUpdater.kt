@@ -5,6 +5,7 @@ import android.view.SurfaceControl
 import android.view.View
 import androidx.annotation.RequiresApi
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
+import net.ryuya_dev.oneuihometweaks.compat.OneUiSyntheticsDexResolvers
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.reflect.Field
@@ -163,11 +164,15 @@ internal object LauncherStockWindowUpdater {
         private fun field(name: String) = function.compatibleDeclaredField(name).apply { isAccessible = true }
     }
 
-    private fun findUpdater(player: Class<*>) = player.declaredMethods.single { method ->
-        method.name == "setupTopWindowUpdater\$lambda\$2\$2" && method.parameterCount == 7 &&
-            Modifier.isStatic(method.modifiers) && method.parameterTypes[3] === player &&
-            method.parameterTypes[4] === View::class.java
-    }.apply { isAccessible = true }
+    private fun findUpdater(player: Class<*>): Method {
+        val resolvedName = OneUiSyntheticsDexResolvers.resolveLauncherSynthetics()?.topWindowUpdaterMethod
+            ?: "setupTopWindowUpdater\$lambda\$2\$2"
+        return player.declaredMethods.single { method ->
+            method.name == resolvedName && method.parameterCount == 7 &&
+                Modifier.isStatic(method.modifiers) && method.parameterTypes[3] === player &&
+                method.parameterTypes[4] === View::class.java
+        }.apply { isAccessible = true }
+    }
 
     internal class Window(val app: SurfaceControl, private val midpoint: Field, private val diagnostic: Any,
         val companion: SurfaceControl? = null, private val targetSet: Any? = null) {

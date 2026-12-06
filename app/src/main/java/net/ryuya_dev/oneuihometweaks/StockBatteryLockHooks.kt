@@ -4,6 +4,7 @@ import android.os.Build
 import android.os.Looper
 import android.os.Trace
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
+import net.ryuya_dev.oneuihometweaks.compat.OneUiSyntheticsDexResolvers
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.reflect.InvocationTargetException
@@ -14,11 +15,12 @@ internal object StockBatteryLockHooks {
         if (Build.VERSION.SDK_INT != 37 || !HookCompatibility.matchesClockBuild(37, Build.DISPLAY)) return
         val handles = mutableListOf<ModernHook.Handle>()
         try {
+            val dex = OneUiSyntheticsDexResolvers.resolveStockBatteryLock()
             val battery = DexSymbols.findClass("com.android.server.BatteryService", false, loader)
-            val observer = DexSymbols.findClass("com.android.server.BatteryService\$16", false, loader)
-            val runnable = DexSymbols.findClass("com.android.server.BatteryService\$27", false, loader)
+            val observer = DexSymbols.findClass(dex?.observerClass ?: "com.android.server.BatteryService\$16", false, loader)
+            val runnable = DexSymbols.findClass(dex?.runnableClass ?: "com.android.server.BatteryService\$27", false, loader)
             val applySetting = runnable.compatibleDeclaredMethod(
-                "run\$com\$android\$server\$BatteryService\$PassThroughSettingsObserver\$1",
+                dex?.applyMethod ?: "run\$com\$android\$server\$BatteryService\$PassThroughSettingsObserver\$1",
             )
             val write = battery.compatibleDeclaredMethod("setPassThrough", Boolean::class.javaPrimitiveType)
                 .apply { isAccessible = true }

@@ -2,6 +2,7 @@ package net.ryuya_dev.oneuihometweaks
 
 import android.content.Context
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
+import net.ryuya_dev.oneuihometweaks.compat.OneUiSyntheticsDexResolvers
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleField
@@ -230,13 +231,14 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
                 },
             )
         )
+        val dex = OneUiSyntheticsDexResolvers.resolveQuickPanelA17()
         for (caller in
             arrayOf<String>(
-                "BrightBarWithTileKt$\$ExternalSyntheticLambda10",
-                "VolumeBarWithTileKt$\$ExternalSyntheticLambda2",
+                dex?.brightBarCaller ?: (QuickPanelAndroid17.TILES + "BrightBarWithTileKt\$\$ExternalSyntheticLambda10"),
+                dex?.volumeBarCaller ?: (QuickPanelAndroid17.TILES + "VolumeBarWithTileKt\$\$ExternalSyntheticLambda2"),
             )) {
             val call =
-                DexSymbols.findClass(QuickPanelAndroid17.TILES + caller, false, loader)
+                DexSymbols.findClass(caller, false, loader)
                     .compatibleDeclaredMethod("invoke", Any::class.java, Any::class.java)
             if (!ModernHook.deoptimize(call))
                 throw UnsupportedOperationException("Companion caller")
@@ -246,33 +248,33 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
 
     @Throws(Exception::class)
     private fun installBars(loader: ClassLoader?, modifier: Class<*>?) {
-        // This exact closure is the BoxWithConstraints content of IconProgressBar on BZI9.
-        // The 100 / 150 discriminator comes from the reviewed BrightBar / VolumeBar call sites.
+        val dex = OneUiSyntheticsDexResolvers.resolveQuickPanelA17()
+        // IconProgressBar の BoxWithConstraints コンテンツクロージャを DexKit で解決する。
         val content =
             DexSymbols.findClass(
-                QuickPanelAndroid17.TILES + "IconProgressBarKt$\$ExternalSyntheticLambda8",
+                dex?.progressBarContent ?: (QuickPanelAndroid17.TILES + "IconProgressBarKt\$\$ExternalSyntheticLambda8"),
                 false,
                 loader,
             )
-        val kindField = content.compatibleDeclaredField("f$31")
+        val kindField = content.compatibleDeclaredField(dex?.kindField ?: "f\$31")
         if (
             kindField.getType() != Int::class.javaPrimitiveType ||
-                content.compatibleDeclaredField("f$1").getType() !=
+                content.compatibleDeclaredField("f\$1").getType() !=
                     Float::class.javaPrimitiveType ||
-                content.compatibleDeclaredField("f$2").getType() != modifier
+                content.compatibleDeclaredField(dex?.modifierField ?: "f\$2").getType() != modifier
         )
             throw UnsupportedOperationException("Slider closure contract")
-        val verticalField = content.compatibleDeclaredField("f$0")
-        val scopeField = content.compatibleDeclaredField("f$8")
-        val contextField = content.compatibleDeclaredField("f$20")
+        val verticalField = content.compatibleDeclaredField(dex?.verticalField ?: "f\$0")
+        val scopeField = content.compatibleDeclaredField(dex?.scopeField ?: "f\$8")
+        val contextField = content.compatibleDeclaredField(dex?.contextField ?: "f\$20")
         val constraints =
             DexSymbols.findClass(
                 "androidx.compose.foundation.layout.BoxWithConstraintsScopeImpl",
                 false,
                 loader,
             )
-        val maxWidth = constraints.compatibleDeclaredMethod("getMaxWidth-D9Ej5fM")
-        val maxHeight = constraints.compatibleDeclaredMethod("getMaxHeight-D9Ej5fM")
+        val maxWidth = constraints.compatibleDeclaredMethod(dex?.maxWidthMethod ?: "getMaxWidth-D9Ej5fM")
+        val maxHeight = constraints.compatibleDeclaredMethod(dex?.maxHeightMethod ?: "getMaxHeight-D9Ej5fM")
         val invoke =
             content.compatibleDeclaredMethod(
                 "invoke",

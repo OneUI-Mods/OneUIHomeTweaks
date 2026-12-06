@@ -6,6 +6,7 @@ import android.view.SurfaceControl
 import android.view.animation.Animation
 import android.view.animation.Transformation
 import androidx.annotation.RequiresApi
+import net.ryuya_dev.oneuihometweaks.compat.OneUiSyntheticsDexResolvers
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.util.function.BiConsumer
 import java.util.function.Consumer
@@ -17,15 +18,17 @@ internal object StockWindowDrawingHooks {
     private val transactionType = SurfaceControl.Transaction::class.java
 
     fun installActivityEmbedding(loader: ClassLoader, frames: StockFrameTransactions) {
+        val dex = OneUiSyntheticsDexResolvers.resolveStockSurfaceAnim()
         val adapter = ModernHook.findClass(
             "com.android.wm.shell.activityembedding.ActivityEmbeddingAnimationAdapter", loader,
         )
         val listener = ModernHook.findClass(
-            "com.android.wm.shell.activityembedding.ActivityEmbeddingAnimationRunner\$\$ExternalSyntheticLambda0",
+            dex?.activityEmbeddingClass
+                ?: "com.android.wm.shell.activityembedding.ActivityEmbeddingAnimationRunner\$\$ExternalSyntheticLambda0",
             loader,
         )
-        val adapters = listener.animationField("f\$0", List::class.java)
-        val timer = listener.animationField("f\$1", ValueAnimator::class.java)
+        val adapters = listener.animationField(dex?.activityEmbeddingAdaptersField ?: "f\$0", List::class.java)
+        val timer = listener.animationField(dex?.activityEmbeddingTimerField ?: "f\$1", ValueAnimator::class.java)
         val transform = adapter.animationField("mTransformation", Transformation::class.java)
         val animation = adapter.animationField("mAnimation", Animation::class.java)
         val advance = adapter.compatibleDeclaredMethod("onAnimationUpdateInner", transactionType)
@@ -60,10 +63,11 @@ internal object StockWindowDrawingHooks {
     }
 
     fun installOneHanded(loader: ClassLoader, frames: StockFrameTransactions) {
+        val dex = OneUiSyntheticsDexResolvers.resolveStockSurfaceAnim()
         val animatorName =
             "com.android.wm.shell.onehanded.OneHandedAnimationController\$OneHandedTransitionAnimator"
         val animator = ModernHook.findClass(animatorName, loader)
-        val yOffsetAnimator = ModernHook.findClass("$animatorName\$1", loader)
+        val yOffsetAnimator = ModernHook.findClass(dex?.oneHandedYOffsetClass ?: "$animatorName\$1", loader)
         check(yOffsetAnimator.superclass == animator)
         val callback = ModernHook.findClass("com.android.wm.shell.onehanded.OneHandedAnimationCallback", loader)
         val leash = animator.animationField("mLeash", SurfaceControl::class.java)
@@ -92,11 +96,16 @@ internal object StockWindowDrawingHooks {
     }
 
     fun installFreeformIme(loader: ClassLoader, frames: StockFrameTransactions, cleanup: Boolean) {
+        val dex = OneUiSyntheticsDexResolvers.resolveStockSurfaceAnim()
         val name = "com.android.wm.shell.freeform.ime.FreeformImeController"
         val controller = ModernHook.findClass(name, loader)
         val target = ModernHook.findClass("com.android.wm.shell.freeform.ime.FreeformImeTargetImpl", loader)
-        val animationClass = if (cleanup) "\$cleanUpShowingImeTargets\$3\$1" else "\$adjustFreeformPosition\$2\$1"
-        val listener = ModernHook.findClass(name + animationClass, loader)
+        val listenerClass = if (cleanup) {
+            dex?.freeformImeCleanupClass ?: "$name\$cleanUpShowingImeTargets\$3\$1"
+        } else {
+            dex?.freeformImeMoveClass ?: "$name\$adjustFreeformPosition\$2\$1"
+        }
+        val listener = ModernHook.findClass(listenerClass, loader)
         val controllerField = listener.animationField("this\$0", controller)
         val targets = controller.animationField("taskIdToImeTarget", Map::class.java)
         val updatePosition = target.compatibleDeclaredMethod("updateCurrentPosition", floatType, transactionType)

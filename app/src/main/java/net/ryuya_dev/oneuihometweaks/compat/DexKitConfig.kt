@@ -27,6 +27,10 @@ internal object DexKitConfig {
             "volume-v2",
             "scroll-v2:",
             "settings-observer-v2",
+            "quickpanel-a17-v1",
+            "stock-surface-anim-v1",
+            "shade-graphics-trim-v1",
+            "launcher-synthetics-v1",
         )
     val TARGETS =
         setOf(

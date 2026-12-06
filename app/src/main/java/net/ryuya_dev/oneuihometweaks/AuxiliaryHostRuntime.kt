@@ -24,7 +24,7 @@ internal object AuxiliaryHostRuntime {
         app: Application,
         classLoader: ClassLoader,
         guard: CrashGuard?,
-        remainingHealthDelay: Long = 90_000,
+        remainingHealthDelay: Long = 15_000,
         previousState: Array<*> = emptyArray<Any>(),
     ) {
         if (Looper.myLooper() !== main.looper) {
