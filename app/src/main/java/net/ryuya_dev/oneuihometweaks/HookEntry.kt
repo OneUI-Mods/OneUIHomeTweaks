@@ -96,6 +96,7 @@ class HookEntry : XposedModule() {
     private var launcherScope: SystemUiHookScope? = null
     private var launcherTransitionsIdle: () -> Boolean = { true }
     private var launcherGraphicsTrim: LauncherGraphicsTrim? = null
+    private val recentsThumbnailCache = RecentsThumbnailCacheHooks()
     private var launcherWorker: LauncherWorker? = null
     private var launcherPackage: TargetPackage? = null
     private var launcherActivity = WeakReference<Activity>(null)
@@ -728,6 +729,7 @@ class HookEntry : XposedModule() {
                 LauncherTransitionIconBlur.install(app, p.classLoader)
             }
             unlockMotion.install(p.classLoader, app.applicationInfo.sourceDir)
+            recentsThumbnailCache.install(p.classLoader, app.applicationInfo.sourceDir)
             if (Build.VERSION.SDK_INT == 37) {
                 StockSurfaceAnimationHooks.install(app, p.classLoader)
             }
@@ -1124,6 +1126,7 @@ class HookEntry : XposedModule() {
             var animateUnlock = false
             var iconOverlapFix = true
             var trimGraphics = false
+            var recentsThumbnailDiet = RecentsThumbnailCachePolicy.DEFAULT_ENABLED
             var master: Boolean = false
             var pageMode: Boolean = false
             var hideRecentsBar: Boolean = false
@@ -1149,6 +1152,10 @@ class HookEntry : XposedModule() {
                     iconOverlapFix = overlapColumn < 0 || cursor.getInt(overlapColumn) != 0
                     val trimColumn = cursor.getColumnIndex(LauncherGraphicsTrim.KEY)
                     trimGraphics = master && trimColumn >= 0 && cursor.getInt(trimColumn) != 0
+                    val thumbDietColumn = cursor.getColumnIndex(RecentsThumbnailCachePolicy.KEY)
+                    recentsThumbnailDiet =
+                        master &&
+                            (thumbDietColumn < 0 || cursor.getInt(thumbDietColumn) != 0)
                     pageMode = cursor.getInt(cursor.getColumnIndexOrThrow("pages")) != 0
                     hideRecentsBar =
                         master &&
@@ -1189,6 +1196,7 @@ class HookEntry : XposedModule() {
             val currentUnlockMotion = animateUnlock
             val currentOverlapFix = master && iconOverlapFix
             val currentTrimGraphics = trimGraphics
+            val currentRecentsThumbnailDiet = recentsThumbnailDiet
             val currentDiyGrid: Boolean = diyGridMode
             val currentAvoidWidgets = avoidWidgets
             val gridRequest =
@@ -1210,6 +1218,7 @@ class HookEntry : XposedModule() {
                     unlockMotion.configure(currentUnlockMotion)
                     iconOverlap.setEnabled(currentOverlapFix)
                     launcherGraphicsTrim?.setEnabled(currentTrimGraphics)
+                    recentsThumbnailCache.setEnabled(currentRecentsThumbnailDiet)
                     diyWidgets.setEnabled(currentAvoidWidgets)
                     diyGrid.setEnabled(currentDiyGrid)
                     gridSave.accept(context!!, gridRequest)
@@ -1249,6 +1258,7 @@ class HookEntry : XposedModule() {
                     diyWidgets.setEnabled(false)
                     iconOverlap.setEnabled(false)
                     launcherGraphicsTrim?.setEnabled(false)
+                    recentsThumbnailCache.setEnabled(false)
                     unlockMotion.configure(false)
                 }
             )
@@ -1346,6 +1356,7 @@ class HookEntry : XposedModule() {
                     diyWidgets.setEnabled(false)
                     iconOverlap.setEnabled(false)
                     launcherGraphicsTrim?.setEnabled(false)
+                    recentsThumbnailCache.setEnabled(false)
                 }
             )
         publish(HomeColorSnapshot(null, null))

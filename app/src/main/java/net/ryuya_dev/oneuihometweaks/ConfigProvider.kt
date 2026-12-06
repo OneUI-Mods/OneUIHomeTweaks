@@ -90,6 +90,7 @@ class ConfigProvider : ContentProvider() {
                     InteractionRefresh.KEY,
                     HomeUnlockMotion.KEY,
                     LauncherGraphicsTrim.KEY,
+                    RecentsThumbnailCachePolicy.KEY,
                 )
             )
         c.addRow(
@@ -125,6 +126,7 @@ class ConfigProvider : ContentProvider() {
                 if (p.getBoolean(InteractionRefresh.KEY, false)) 1 else 0,
                 if (p.getBoolean(HomeUnlockMotion.KEY, HomeUnlockMotion.DEFAULT_ENABLED)) 1 else 0,
                 if (p.getBoolean(LauncherGraphicsTrim.KEY, false)) 1 else 0,
+                if (p.getBoolean(RecentsThumbnailCachePolicy.KEY, RecentsThumbnailCachePolicy.DEFAULT_ENABLED)) 1 else 0,
             )
         )
         return c

@@ -144,4 +144,6 @@
   <string name="snapshot_keep_note">Each recent app screenshot uses about 18 MB of graphics memory. Older ones reload from storage. 5 is Android’s default and 20 is Samsung’s stock value.</string>
   <string name="home_graphics_trim">Free drawing cache when Home is hidden</string>
   <string name="home_graphics_trim_note">Frees unused drawing cache after Home has been hidden for 12 seconds. You can use it together with Keep Home in memory. Off by default.</string>
+  <string name="recents_thumbnail_cache_diet">Limit Recents thumbnail cache in Home</string>
+  <string name="recents_thumbnail_cache_diet_note">Caps One UI Home’s in-memory Recents thumbnail cache to recent apps (10 main / 6 carousel instead of 40 / 20). Older previews reload on demand.</string>
 </resources>

@@ -108,6 +108,20 @@
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
+    <!-- Recents thumbnail cache diet -->
+    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
+      <LinearLayout style="@style/TweaksCardBody">
+        <com.google.android.material.materialswitch.MaterialSwitch
+          android:id="@+id/recents_thumbnail_cache_diet"
+          style="@style/TweaksSwitch"
+          android:saveEnabled="false"
+          android:text="@string/recents_thumbnail_cache_diet" />
+        <TextView
+          style="@style/TweaksNote"
+          android:text="@string/recents_thumbnail_cache_diet_note" />
+      </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+
     <!-- Memory retention -->
     <com.google.android.material.card.MaterialCardView
       android:id="@+id/home_retention_card"

@@ -181,6 +181,12 @@ class MainActivity : AppCompatActivity() {
         bindSwitch(page, R.id.home_enabled, "home_enabled", updateFocus = true)
         bindSwitch(page, R.id.folder_return, "folder_return")
         bindSwitch(page, R.id.home_graphics_trim, LauncherGraphicsTrim.KEY, default = false)
+        bindSwitch(
+            page,
+            R.id.recents_thumbnail_cache_diet,
+            RecentsThumbnailCachePolicy.KEY,
+            default = RecentsThumbnailCachePolicy.DEFAULT_ENABLED,
+        )
         bindSwitch(page, R.id.home_unlock_motion, HomeUnlockMotion.KEY, HomeUnlockMotion.DEFAULT_ENABLED)
         bindSwitch(page, R.id.icon_overlap_fix, "icon_overlap_fix")
         bindSwitch(page, R.id.diy_icon_grid, "diy_icon_grid", default = false)
