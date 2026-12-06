@@ -1026,6 +1026,7 @@ class HookEntry : XposedModule() {
         wm = WallpaperManager.getInstance(app)
         try {
             homeLabels.install(app, launcherLoader, worker, Runnable { requestLauncherStatus() })
+            pages.setOnOffsetSent { homeLabels.onWallpaperOffsetChanged() }
         } catch (t: Throwable) {
             HookEntry.log("LOCAL_LABEL_UNSUPPORTED " + t)
         }

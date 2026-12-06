@@ -62,6 +62,12 @@ class PageBridge {
         if (focused) requestCurrentWorkspace()
     }
     private var lastReport: String = ""
+    @Volatile private var onOffsetSent: (() -> Unit)? = null
+
+    /** 壁紙オフセットを送信した直後に呼び出すリスナーを登録する。 */
+    internal fun setOnOffsetSent(listener: (() -> Unit)?) {
+        onOffsetSent = listener
+    }
     private var lastSkipped: String? = null
     private val ownWallpaperWrite = ThreadLocal.withInitial { false }
     private var correctedNativeWrites = 0L
@@ -413,6 +419,7 @@ class PageBridge {
 
     internal fun closeForReload() {
         enabled = false
+        onOffsetSent = null
         if (frameScheduled) {
             Choreographer.getInstance().removeFrameCallback(sendWallpaperOffset)
             frameScheduled = false
@@ -559,6 +566,7 @@ class PageBridge {
             } finally {
                 ownWallpaperWrite.set(previous)
             }
+            onOffsetSent?.invoke()
             val offset = position.offset
             val step = position.step
             val rank = offset * max(0, position.count - 1)

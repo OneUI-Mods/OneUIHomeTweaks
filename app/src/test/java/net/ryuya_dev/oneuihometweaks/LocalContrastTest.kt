@@ -84,4 +84,21 @@ class LocalContrastTest {
             LocalContrast.choose(solid(-0x111112), LocalContrast.WHITE),
         )
     }
+
+    @Test
+    fun confidentDecisionDistinguishesClearFromBorderlineContrast() {
+        val clearBright = LocalContrast.evaluate(solid(-0x111112), LocalContrast.WHITE, DoubleArray(100))
+        assertNotNull(clearBright)
+        assertEquals(LocalContrast.BLACK, clearBright!!.color)
+        assertTrue(clearBright.confident)
+
+        val clearDark = LocalContrast.evaluate(solid(-0xdfdfe0), LocalContrast.BLACK, DoubleArray(100))
+        assertNotNull(clearDark)
+        assertEquals(LocalContrast.WHITE, clearDark!!.color)
+        assertTrue(clearDark.confident)
+
+        val borderline = LocalContrast.evaluate(solid(-0x8a8a8b), null, DoubleArray(100))
+        assertNotNull(borderline)
+        assertFalse(borderline!!.confident)
+    }
 }

@@ -28,12 +28,28 @@ object LocalContrast {
         if (value <= 0.04045) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
     }
 
+    /**
+     * 局所コントラストの判定結果。
+     * [confident] が true のときは白黒どちらの視認性優位も明確であり、1 フレーム目から即時適用できる。
+     */
+    internal data class Decision(val color: Int, val confident: Boolean)
+
+    private const val HYSTERESIS_RATIO = 1.12
+    private const val CONFIDENT_RATIO = 1.45
+
     @JvmStatic
     fun choose(pixels: IntArray, previous: Int?): Int? =
         choose(pixels, previous, DoubleArray(pixels.size))
 
-    internal fun choose(pixels: IntArray, previous: Int?, luminance: DoubleArray): Int? {
-        var count: Int = 0
+    internal fun choose(pixels: IntArray, previous: Int?, luminance: DoubleArray): Int? =
+        evaluate(pixels, previous, luminance)?.color
+
+    /**
+     * 実ピクセルの相対輝度から最適な文字色と確信度を算出する。
+     * 不透明ピクセルが不足する場合は null を返し、推測による誤着色を防ぐ。
+     */
+    internal fun evaluate(pixels: IntArray, previous: Int?, luminance: DoubleArray): Decision? {
+        var count = 0
         for (pixel in pixels) {
             if ((pixel ushr 24) < 240) continue
             luminance[count++] =
@@ -43,16 +59,20 @@ object LocalContrast {
         }
         if (count < 8 || count < pixels.size * 0.75) return null
         Arrays.sort(luminance, 0, count)
-        // Contrast against white decreases as luminance increases, so read the opposite percentile.
+        // 白文字のコントラストは輝度が高いほど下がるため、黒文字とは逆側のパーセンタイルを参照する。
         val lowerFifth = (count - 1) / 5
         val b = (luminance[lowerFifth] + 0.05) / 0.05
         val w = 1.05 / (luminance[count - 1 - lowerFifth] + 0.05)
-        // A small margin prevents rapid flips around equal contrast during wallpaper transitions.
-        if (previous != null) {
-            if (previous == LocalContrast.BLACK && w <= b * 1.12) return LocalContrast.BLACK
-            if (previous == LocalContrast.WHITE && b <= w * 1.12) return LocalContrast.WHITE
-        }
-        return if (b >= w) LocalContrast.BLACK else LocalContrast.WHITE
+        val chosen =
+            when {
+                previous == BLACK && w <= b * HYSTERESIS_RATIO -> BLACK
+                previous == WHITE && b <= w * HYSTERESIS_RATIO -> WHITE
+                b >= w -> BLACK
+                else -> WHITE
+            }
+        val confident =
+            if (chosen == BLACK) b >= w * CONFIDENT_RATIO else w >= b * CONFIDENT_RATIO
+        return Decision(chosen, confident)
     }
 
 }

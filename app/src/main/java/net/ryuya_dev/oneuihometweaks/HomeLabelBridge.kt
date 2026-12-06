@@ -19,7 +19,9 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.os.Trace
 import android.view.View
@@ -55,6 +57,7 @@ class HomeLabelBridge {
         WeakHashMap<TextView?, HomeLabelBridge.Saved?>()
     private var home: WeakReference<Activity?> = WeakReference<Activity?>(null)
     private var worker: Handler? = null
+    private var captureThread: HandlerThread? = null
     private var iconClass: Class<*>? = null
     private var finderClass: Class<*>? = null
     private var getColor: Method? = null
@@ -67,10 +70,26 @@ class HomeLabelBridge {
     private var failed: Boolean = false
     private var busy: Boolean = false
     private var retryWhenIdle = false
-    // These buffers are only used by the serial capture worker.
+    private var lastSampleRequestedAt = 0L
+    private var transitionRetryCount = 0
+    // 以下はキャプチャ専用ワーカーからのみアクセスする再利用バッファ。
     private var regionPixels = IntArray(0)
     private var sampledPixels = IntArray(256)
     private var sampledLuminance = DoubleArray(256)
+    private var scaledBitmap: Bitmap? = null
+    private var scaledCanvas: Canvas? = null
+    private val scaledPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var scaledPixels = IntArray(0)
+    // メインスレッドの onDraw から同期判定するための最新壁紙スナップショット（不変配列）。
+    @Volatile private var lastSnapshot: WallpaperSnapshot? = null
+    private var syncSampledPixels = IntArray(128)
+    private var syncSampledLuminance = DoubleArray(128)
+    // collect() で使い回す一時オブジェクト（メインスレッド専用）。
+    private val collectMatrix = Matrix()
+    private val collectVisible = Rect()
+    private val collectVisibleF = RectF()
+    private val collectScreenF = RectF()
+    private val collectClipped = RectF()
     private var ownTextColor: Boolean = false
     private var geometryBlocked: Boolean = false
     private var initialReveals: Int = 0
@@ -80,14 +99,26 @@ class HomeLabelBridge {
     private var lastLog: String = ""
     private var changed: Runnable? = null
     private val sample: Runnable = Runnable { this.sample() }
+    private val transitionRetry: Runnable = Runnable { this.onTransitionRetry() }
     private val expirePending: Runnable = Runnable { this.expirePending() }
     private var geometry: LabelGeometry? = null
     private val checkLayout: Runnable = Runnable { sample(layoutOnly = true) }
     private val layout: OnGlobalLayoutListener = OnGlobalLayoutListener {
         if (enabled && !failed && !main.hasCallbacks(checkLayout)) {
-            main.postDelayed(checkLayout, 48)
+            main.post(checkLayout)
         }
     }
+
+    private class WallpaperSnapshot(
+        val width: Int,
+        val height: Int,
+        val screenWidth: Int,
+        val screenHeight: Int,
+        val rotation: Int,
+        val ratio: Float,
+        val pixels: IntArray,
+        val capturedAtMs: Long,
+    )
 
     private class LabelGeometry(
         val screen: Rect,
@@ -107,10 +138,17 @@ class HomeLabelBridge {
                     old.regions == next.regions
             }
     }
-    private val scroll: OnScrollChangedListener = OnScrollChangedListener { this.invalidate() }
+    private val scroll: OnScrollChangedListener = OnScrollChangedListener {
+        this.requestLiveSample(refreshBurst = true)
+    }
     private val focus: OnWindowFocusChangeListener =
         OnWindowFocusChangeListener { focused: Boolean ->
-            if (focused) invalidate() else cancel()
+            if (focused) {
+                launchOptionsAt = 0L
+                invalidate()
+            } else {
+                cancel()
+            }
         }
 
     @Throws(Exception::class)
@@ -142,7 +180,14 @@ class HomeLabelBridge {
             "Wallpaper capture contract changed"
         }
         iconClass = icon
-        worker = background
+        val dedicated =
+            runCatching {
+                HandlerThread("OneUIHomeLabels", Process.THREAD_PRIORITY_FOREGROUND).also {
+                    it.start()
+                }
+            }.getOrNull()
+        captureThread = dedicated
+        worker = dedicated?.let { Handler(it.looper) } ?: background
         changed = report
         installTransitionGuard(loader)
         try {
@@ -192,15 +237,30 @@ class HomeLabelBridge {
             finderClass = null
             HookEntry.log("LOCAL_FINDER_UNSUPPORTED " + t)
         }
-        // Native style updates can replace the displayed text color without changing
-        // customLabelColor.
+        // ネイティブのスタイル更新は customLabelColor を変えずに表示色だけ白へ戻すことがあるため、
+        // 既に判定済みのラベルは同じフレーム内で即座に再適用して白チラつきを防ぎつつ再計測を予約する。
         val style =
             DexSymbols.findClass("com.honeyspace.sdk.source.entity.ItemStyle", false, loader)
         ModernHook.hookMethod(
             icon.compatibleMethod("setItemStyle", style),
             object : ModernHook.Callback() {
                 override fun afterHookedMethod(p: ModernHook.Param) {
-                    if (!p.hasThrowable() && enabled) invalidate()
+                    if (p.hasThrowable() || !enabled || failed) return
+                    val view = p.thisObject as? TextView
+                    if (view != null && Looper.myLooper() == Looper.getMainLooper()) {
+                        val original = saved[view]
+                        val applied = original?.applied
+                        if (original != null && !original.finder && !original.pending && applied != null) {
+                            runCatching {
+                                if (getColor!!.invoke(view) != applied) {
+                                    setColor!!.invoke(view, applied)
+                                } else if (view.currentTextColor != applied) {
+                                    setTextColor(view, applied)
+                                }
+                            }
+                        }
+                    }
+                    requestLiveSample(refreshBurst = true)
                 }
             },
         )
@@ -217,8 +277,7 @@ class HomeLabelBridge {
                         return
                     val view = p.thisObject as? TextView ?: return
                     if (saved.containsKey(view) || view.text.isEmpty()) return
-                    // This hook only prepares the label of a focused Home window. Capturing
-                    // wallpaper and applying its palette still require a fresh keyguard check.
+                    // フォーカス中のホーム画面ラベルのみを対象とする。
                     val root = visibleHomeRoot(home.get()) ?: return
                     if (
                         view.rootView !== root ||
@@ -226,19 +285,26 @@ class HomeLabelBridge {
                             !homeIcon(view)
                     )
                         return
-                    val visible = Rect()
-                    if (!view.getGlobalVisibleRect(visible)) return
+                    if (!view.getGlobalVisibleRect(collectVisible)) return
                     try {
-                        val original = remember(view)
-                        original!!.original = getColor!!.invoke(view) as Int?
-                        original!!.pending = true
-                        original!!.applied = Color.TRANSPARENT
-                        // Only the label is delayed; icon graphics stay visible. Never paint a
-                        // native white
-                        // label on a previously unseen page before the first local contrast result
-                        // is ready.
-                        setColor!!.invoke(view, Color.TRANSPARENT)
-                        invalidate()
+                        val original = remember(view)!!
+                        original.original = getColor!!.invoke(view) as Int?
+                        // 直近の壁紙スナップショットが新鮮なら、同じ描画フレーム（遅延 0ms）で同期判定して即適用する。
+                        val cachedColor = tryApplyFromCachedSnapshot(view, root)
+                        if (cachedColor != null) {
+                            original.pending = false
+                            original.applied = cachedColor
+                            original.candidate = cachedColor
+                            setColor!!.invoke(view, cachedColor)
+                            initialReveals++
+                            requestLiveSample(refreshBurst = true)
+                        } else {
+                            original.pending = true
+                            original.applied = Color.TRANSPARENT
+                            // キャッシュ未取得時のみ一時的にラベルを隠し、進行中キャプチャを潰さず即時計測を走らせる。
+                            setColor!!.invoke(view, Color.TRANSPARENT)
+                            requestLiveSample(refreshBurst = true, forceImmediate = true)
+                        }
                     } catch (t: Throwable) {
                         disable(t)
                     }
@@ -289,9 +355,18 @@ class HomeLabelBridge {
         home.get()?.let(::detach)
         home.clear()
         geometry = null
+        lastSnapshot = null
         cancel()
         restore()
         main.removeCallbacksAndMessages(null)
+        val thread = captureThread
+        captureThread = null
+        val activeWorker = worker
+        worker = null
+        if (activeWorker != null) {
+            activeWorker.post { releaseCaptureBuffers() }
+        }
+        thread?.quitSafely()
     }
 
     fun setHome(activity: Activity) {
@@ -318,8 +393,10 @@ class HomeLabelBridge {
         detach(activity)
         home.clear()
         geometry = null
+        lastSnapshot = null
         cancel()
         restore()
+        worker?.post { releaseCaptureBuffers() }
     }
 
     private fun detach(activity: Activity) {
@@ -341,6 +418,8 @@ class HomeLabelBridge {
             update("waiting")
             invalidate()
         } else {
+            lastSnapshot = null
+            worker?.post { releaseCaptureBuffers() }
             restore()
             if (!failed) update("off")
         }
@@ -350,24 +429,74 @@ class HomeLabelBridge {
         return state
     }
 
-    /* A finite burst after events catches page/image fades without a permanent polling loop. */
+    /** PageBridge がライブ壁紙へページオフセットを送った直後に呼ばれ、0ms 初動で追従する。 */
+    internal fun onWallpaperOffsetChanged() {
+        if (!enabled || failed) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            requestLiveSample(refreshBurst = true)
+        } else {
+            main.post { requestLiveSample(refreshBurst = true) }
+        }
+    }
+
+    /**
+     * イベント発生後に有限バーストで壁紙変化を高速追従する（常駐ポーリングは行わない）。
+     * 進行中のキャプチャは破棄せず、初動 0ms＋先頭高密度スケジュールで最短フレーム反映を狙う。
+     */
     fun invalidate() {
         if (!enabled || failed) return
-        cancel()
-        main.postDelayed(sample, 48)
-        main.postDelayed(sample, 120)
-        main.postDelayed(sample, 270)
-        main.postDelayed(sample, 750)
-        main.postDelayed(sample, 1200)
-        main.postDelayed(sample, 1800)
-        main.postDelayed(sample, 2600)
-        main.postDelayed(expirePending, 3000)
+        requestLiveSample(refreshBurst = true, forceImmediate = true)
+    }
+
+    /**
+     * 進行中キャプチャをキャンセルせずに次フレーム追従をスケジュールする。
+     */
+    private fun requestLiveSample(refreshBurst: Boolean, forceImmediate: Boolean = false) {
+        if (!enabled || failed) return
+        val now = SystemClock.uptimeMillis()
+        if (refreshBurst) {
+            main.removeCallbacks(sample)
+            main.removeCallbacks(expirePending)
+        }
+        if (busy) {
+            retryWhenIdle = true
+        } else {
+            val elapsed = now - lastSampleRequestedAt
+            val initialDelay =
+                if (forceImmediate || elapsed >= LIVE_MIN_INTERVAL_MS) 0L
+                else (LIVE_MIN_INTERVAL_MS - elapsed)
+            if (initialDelay == 0L) {
+                main.post(sample)
+            } else {
+                main.postDelayed(sample, initialDelay)
+            }
+        }
+        if (refreshBurst) {
+            for (delay in BURST_DELAYS_MS) {
+                main.postDelayed(sample, delay)
+            }
+            main.postDelayed(expirePending, EXPIRE_PENDING_MS)
+        }
+    }
+
+    private fun onTransitionRetry() {
+        if (!enabled || failed) return
+        if (isTransitionActive()) {
+            if (++transitionRetryCount < MAX_TRANSITION_RETRIES) {
+                main.postDelayed(transitionRetry, TRANSITION_POLL_MS)
+            }
+            return
+        }
+        transitionRetryCount = 0
+        requestLiveSample(refreshBurst = true, forceImmediate = true)
     }
 
     private fun cancel() {
         generation++
         retryWhenIdle = false
+        transitionRetryCount = 0
         main.removeCallbacks(sample)
+        main.removeCallbacks(transitionRetry)
         main.removeCallbacks(checkLayout)
         main.removeCallbacks(expirePending)
     }
@@ -474,8 +603,13 @@ class HomeLabelBridge {
         val activity = home.get()
         if (isTransitionActive()) {
             if (Trace.isEnabled()) Trace.setCounter("OneUI Home wallpaper sample deferred", 1)
+            if (!main.hasCallbacks(transitionRetry)) {
+                transitionRetryCount = 0
+                main.postDelayed(transitionRetry, TRANSITION_POLL_MS)
+            }
             return
         }
+        transitionRetryCount = 0
         if (!usable(activity)) return
         if (busy && !layoutOnly) {
             retryWhenIdle = true
@@ -496,6 +630,7 @@ class HomeLabelBridge {
                 return
             }
             val targets = ArrayList<Target?>()
+            collectScreenF.set(screen)
             collect(decor, screen, targets)
             val labels = targets.filterNotNull()
             val rotation = decor.display?.rotation ?: return
@@ -504,7 +639,7 @@ class HomeLabelBridge {
                     labels.none { it.finder || hasNativeColorChange(it) }
                 ) return
                 geometry = LabelGeometry(screen, decor.width, decor.height, rotation, labels)
-                invalidate()
+                requestLiveSample(refreshBurst = true, forceImmediate = true)
                 return
             }
             geometry = LabelGeometry(screen, decor.width, decor.height, rotation, labels.map { target ->
@@ -526,8 +661,9 @@ class HomeLabelBridge {
                 return
             }
             val epoch: Long = generation
+            lastSampleRequestedAt = SystemClock.uptimeMillis()
             busy = true
-            worker!!.post(Runnable { capture(targets, screen, epoch) })
+            worker!!.post(Runnable { capture(targets, screen, rotation, epoch) })
         } catch (t: Throwable) {
             disable(t)
         }
@@ -551,11 +687,11 @@ class HomeLabelBridge {
             )
                 return
             // TextView total padding includes the compound drawable above Samsung's app label.
-            val matrix = Matrix()
-            view.transformMatrixToGlobal(matrix)
+            collectMatrix.reset()
+            view.transformMatrixToGlobal(collectMatrix)
             val regions = ArrayList<RectF?>()
-            val visible = Rect()
-            if (!view.getGlobalVisibleRect(visible)) return
+            if (!view.getGlobalVisibleRect(collectVisible)) return
+            collectVisibleF.set(collectVisible)
             for (i in 0 until (if (finder) 1 else textLayout.getLineCount())) {
                 val line: RectF?
                 if (finder) {
@@ -584,18 +720,18 @@ class HomeLabelBridge {
                         (text!!.getTotalPaddingTop() - text!!.getScrollY()).toFloat(),
                     )
                 }
-                matrix.mapRect(line)
-                val clipped = RectF(line)
+                collectMatrix.mapRect(line)
+                collectClipped.set(line)
                 if (
-                    !clipped.intersect(RectF(visible)) ||
-                        !clipped.intersect(RectF(screen)) ||
-                        clipped.width() < line.width() * 0.95f ||
-                        clipped.height() < line.height() * 0.95f
+                    !collectClipped.intersect(collectVisibleF) ||
+                        !collectClipped.intersect(collectScreenF) ||
+                        collectClipped.width() < line.width() * 0.95f ||
+                        collectClipped.height() < line.height() * 0.95f
                 )
                     return
                 val margin = text!!.getResources().getDisplayMetrics().density
                 line.inset(-2 * margin, -margin)
-                if (line.intersect(RectF(screen)) && line.width() > 1 && line.height() > 1)
+                if (line.intersect(collectScreenF) && line.width() > 1 && line.height() > 1)
                     regions.add(line)
             }
             if (!regions.isEmpty()) {
@@ -734,14 +870,99 @@ class HomeLabelBridge {
         return workspace
     }
 
-    private fun capture(targets: MutableList<HomeLabelBridge.Target?>, screen: Rect, epoch: Long) {
+    /**
+     * 初回 onDraw 時に直近の壁紙スナップショットから同期的にコントラストを判定する（遅延 0ms）。
+     * キャッシュが無い・古い・幾何条件が合わない場合は null を返す。
+     */
+    private fun tryApplyFromCachedSnapshot(view: TextView, root: View): Int? {
+        val snap = lastSnapshot ?: return null
+        if (SystemClock.uptimeMillis() - snap.capturedAtMs > SNAPSHOT_MAX_AGE_MS) return null
+        val rotation = root.display?.rotation ?: return null
+        if (rotation != snap.rotation) return null
+        val textLayout = view.layout ?: return null
+        val lineCount = textLayout.lineCount
+        if (lineCount == 0) return null
+        collectMatrix.reset()
+        view.transformMatrixToGlobal(collectMatrix)
+        collectScreenF.set(0f, 0f, snap.screenWidth.toFloat(), snap.screenHeight.toFloat())
+        collectVisibleF.set(collectVisible)
+        val margin = view.resources.displayMetrics.density
+        var count = 0
+        for (i in 0 until lineCount) {
+            val line =
+                RectF(
+                    textLayout.getLineLeft(i),
+                    textLayout.getLineTop(i).toFloat(),
+                    textLayout.getLineRight(i),
+                    textLayout.getLineBottom(i).toFloat(),
+                )
+            line.offset(
+                (view.totalPaddingLeft - view.scrollX).toFloat(),
+                (view.totalPaddingTop - view.scrollY).toFloat(),
+            )
+            collectMatrix.mapRect(line)
+            collectClipped.set(line)
+            if (
+                !collectClipped.intersect(collectVisibleF) ||
+                    !collectClipped.intersect(collectScreenF) ||
+                    collectClipped.width() < line.width() * 0.95f ||
+                    collectClipped.height() < line.height() * 0.95f
+            )
+                return null
+            line.inset(-2 * margin, -margin)
+            if (!line.intersect(collectScreenF) || line.width() <= 1f || line.height() <= 1f) continue
+            val left = max(0, (line.left * snap.width / snap.screenWidth).toInt())
+            val right = min(snap.width, ceil(line.right * snap.width / snap.screenWidth).toInt())
+            val top = max(0, (line.top * snap.ratio).toInt())
+            val bottom = min(snap.height, ceil(line.bottom * snap.ratio).toInt())
+            val regionWidth = right - left
+            val regionHeight = bottom - top
+            if (regionWidth <= 0 || regionHeight <= 0) continue
+            val stepX = max(1, regionWidth / 24)
+            val stepY = max(1, regionHeight / 8)
+            val columns = (regionWidth + stepX - 1) / stepX
+            val rows = (regionHeight + stepY - 1) / stepY
+            val required = count + columns * rows
+            if (syncSampledPixels.size < required) {
+                syncSampledPixels = syncSampledPixels.copyOf(max(required, syncSampledPixels.size * 2))
+                syncSampledLuminance = DoubleArray(syncSampledPixels.size)
+            }
+            for (y in top until bottom step stepY) {
+                val rowOffset = y * snap.width
+                for (x in left until right step stepX) {
+                    syncSampledPixels[count++] = snap.pixels[rowOffset + x]
+                }
+            }
+        }
+        if (count < 8) return null
+        val samples = syncSampledPixels.copyOf(count)
+        return LocalContrast.evaluate(samples, null, syncSampledLuminance)?.color
+    }
+
+    /** キャプチャ専用ワーカー上で再利用 Bitmap／配列を安全に解放する。 */
+    private fun releaseCaptureBuffers() {
+        scaledBitmap?.let {
+            if (!it.isRecycled) it.recycle()
+        }
+        scaledBitmap = null
+        scaledCanvas = null
+        scaledPixels = IntArray(0)
+        regionPixels = IntArray(0)
+    }
+
+    private fun capture(
+        targets: MutableList<HomeLabelBridge.Target?>,
+        screen: Rect,
+        rotation: Int,
+        epoch: Long,
+    ) {
         var raw: Bitmap? = null
-        var bitmap: Bitmap? = null
         var failure: Throwable? = null
         var unavailable: String? = null
+        val captureStartedAt = SystemClock.uptimeMillis()
+        var captureElapsedMs = 0L
         try {
-            // A focus or geometry change may invalidate this request while the worker waits.
-            // The main-thread completion still clears busy so later valid requests can run.
+            // フォーカス喪失や無効化が起きた場合のみ中止する。スクロール等で進行中撮影は捨てない。
             if (epoch == generation && !isTransitionActive()) {
                 Trace.beginSection("OneUI Home label wallpaper capture")
                 try {
@@ -753,44 +974,87 @@ class HomeLabelBridge {
             if (raw == null || epoch != generation) unavailable = "waiting"
             else if (raw.getWidth() != screen.width() || raw.getHeight() != screen.height())
                 unavailable =
-                    "geometry-skipped" // Do not guess crop/offset coordinates of oversized
-            // surfaces.
+                    "geometry-skipped" // サイズ不一致のサーフェス座標は推測しない。
             else {
-                val ratio = min(1f, 1024f / raw.getHeight())
-                bitmap =
-                    Bitmap.createBitmap(
-                        max(1, Math.round(raw.getWidth() * ratio)),
-                        max(1, Math.round(raw.getHeight() * ratio)),
-                        Config.ARGB_8888,
-                    )
-                Canvas(bitmap)
-                    .drawBitmap(
-                        raw,
-                        null,
-                        Rect(0, 0, bitmap.getWidth(), bitmap.getHeight()),
-                        Paint(Paint.FILTER_BITMAP_FLAG),
+                // 再利用可能な軽量バッファ（高さ上限 384px）へ 1 回縮小描画し、全ラベルを配列アクセスのみで高速判定する。
+                val ratio = min(1f, CAPTURE_MAX_HEIGHT / raw.getHeight())
+                val scaledWidth = max(1, Math.round(raw.getWidth() * ratio))
+                val scaledHeight = max(1, Math.round(raw.getHeight() * ratio))
+                var buffer = scaledBitmap
+                if (buffer == null || buffer.isRecycled || buffer.width != scaledWidth || buffer.height != scaledHeight) {
+                    buffer?.let { if (!it.isRecycled) it.recycle() }
+                    buffer = Bitmap.createBitmap(scaledWidth, scaledHeight, Config.ARGB_8888)
+                    scaledBitmap = buffer
+                    scaledCanvas = Canvas(buffer)
+                }
+                scaledCanvas!!.drawBitmap(
+                    raw,
+                    null,
+                    Rect(0, 0, scaledWidth, scaledHeight),
+                    scaledPaint,
+                )
+                val totalPixels = scaledWidth * scaledHeight
+                if (scaledPixels.size < totalPixels) {
+                    scaledPixels = IntArray(totalPixels)
+                }
+                buffer.getPixels(scaledPixels, 0, scaledWidth, 0, 0, scaledWidth, scaledHeight)
+                val capturedAt = SystemClock.uptimeMillis()
+                val prevSnap = lastSnapshot
+                val snapshotPixels =
+                    if (
+                        prevSnap != null &&
+                            prevSnap.width == scaledWidth &&
+                            prevSnap.height == scaledHeight &&
+                            prevSnap.pixels.size == totalPixels &&
+                            sameFramePixels(prevSnap.pixels, scaledPixels, totalPixels)
+                    ) {
+                        prevSnap.pixels
+                    } else {
+                        scaledPixels.copyOf(totalPixels)
+                    }
+                lastSnapshot =
+                    WallpaperSnapshot(
+                        width = scaledWidth,
+                        height = scaledHeight,
+                        screenWidth = screen.width(),
+                        screenHeight = screen.height(),
+                        rotation = rotation,
+                        ratio = ratio,
+                        pixels = snapshotPixels,
+                        capturedAtMs = capturedAt,
                     )
                 for (entry in targets) {
                     val target = requireNotNull(entry)
-                    val pixels = readSamples(bitmap, target, screen.width(), ratio)
+                    val pixels =
+                        readSamplesFromPixels(
+                            scaledPixels,
+                            scaledWidth,
+                            scaledHeight,
+                            target,
+                            screen.width(),
+                            ratio,
+                        )
                     target.pixels = pixels
-                    target.color = LocalContrast.choose(pixels, target.previous, sampledLuminance)
+                    val decision = LocalContrast.evaluate(pixels, target.previous, sampledLuminance)
+                    target.color = decision?.color
+                    target.confident = decision?.confident == true
                 }
             }
         } catch (t: Throwable) {
             failure = t
         } finally {
-            if (bitmap != null) bitmap.recycle()
             if (raw != null) raw.recycle()
+            captureElapsedMs = SystemClock.uptimeMillis() - captureStartedAt
         }
         val error: Throwable? = failure
         val skip: String? = unavailable
+        val workerMs = captureElapsedMs
         main.post(
             Runnable {
                 busy = false
                 if (retryWhenIdle) {
                     retryWhenIdle = false
-                    main.postDelayed(sample, 32)
+                    main.post(sample)
                 }
                 if (epoch != generation || !usable(home.get())) return@Runnable
                 if (error != null) {
@@ -799,8 +1063,7 @@ class HomeLabelBridge {
                 }
                 if (skip != null) {
                     geometry = null
-                    // A temporarily hidden wallpaper during a page transition is not a
-                    // compatibility error.
+                    // ページ遷移中の一時的な壁紙非表示は互換性エラー扱いしない。
                     if ("waiting" != skip) {
                         geometryBlocked = true
                         restore()
@@ -812,6 +1075,7 @@ class HomeLabelBridge {
                     geometryBlocked = false
                     var black: Int = 0
                     var white: Int = 0
+                    var updatedLabels = 0
                     var finderState: String? =
                         if (finderClass == null) "unavailable" else "not-visible"
                     for (target in targets) {
@@ -826,46 +1090,67 @@ class HomeLabelBridge {
                             restore(view)
                             remember(
                                 view
-                            ) // Unknown pixels use native text, without repeatedly hiding it.
+                            ) // ピクセル取得不能時はネイティブ文字色へ戻し、透明化ループを避ける。
                             continue
                         }
-                        val original = remember(view)
-                        val settled = LocalContrast.settled(original!!.pixels, target!!.pixels)
-                        original!!.pixels = target!!.pixels
-                        // Publish a changed color only after two matching, settled local
-                        // observations.
-                        if (settled && original!!.candidate == target!!.color) {
-                            original!!.finder = target!!.finder
-                            if (target!!.finder) {
+                        val original = remember(view)!!
+                        val settled = LocalContrast.settled(original.pixels, target.pixels)
+                        original.pixels = target.pixels
+                        // 初回表示・明確な明暗差（confident）・または 2 連続静止一致のいずれかで即座に適用する。
+                        val initialApply = original.applied == null || original.pending
+                        val shouldApply =
+                            initialApply ||
+                                target.confident ||
+                                (settled && original.candidate == target.color)
+                        if (shouldApply) {
+                            original.finder = target.finder
+                            if (original.animator != null) {
+                                original.animator!!.cancel()
+                                original.animator = null
+                            }
+                            if (target.finder) {
                                 if (
-                                    original!!.applied == null ||
-                                        view.getCurrentTextColor() != original!!.applied
+                                    original.applied == null ||
+                                        view.getCurrentTextColor() != original.applied
                                 )
-                                    original!!.textColors = view.getTextColors()
-                                setTextColor(view, target!!.color!!)
-                                tintSearchIcon(view, original!!, target!!.color!!)
+                                    original.textColors = view.getTextColors()
+                                setTextColor(view, target.color!!)
+                                tintSearchIcon(view, original, target.color!!)
                             } else {
                                 val current: Int? = getColor!!.invoke(view) as Int?
-                                if (original!!.applied == null || current != original!!.applied)
-                                    original!!.original = current
-                                if (current != target!!.color)
-                                    setColor!!.invoke(view, target!!.color)
-                                else if (view.getCurrentTextColor() != target!!.color)
-                                    setTextColor(view, target!!.color!!)
+                                if (original.applied == null || current != original.applied)
+                                    original.original = current
+                                if (current != target.color)
+                                    setColor!!.invoke(view, target.color)
+                                else if (view.getCurrentTextColor() != target.color)
+                                    setTextColor(view, target.color!!)
                             }
-                            original!!.applied = target!!.color
-                            if (original!!.pending) reveal(view, original!!, target!!.color!!)
+                            if (original.applied != target.color || original.pending) {
+                                updatedLabels++
+                            }
+                            original.applied = target.color
+                            if (original.pending) {
+                                // 120ms フェードインの遅延を無くし、色確定フレームで即座に表示する。
+                                original.pending = false
+                                initialReveals++
+                            }
                         }
-                        original!!.candidate = target!!.color
-                        if (target!!.finder) finderState = "waiting"
-                        if (original!!.applied != null && !original!!.pending) {
-                            if (target!!.finder)
+                        original.candidate = target.color
+                        if (target.finder) finderState = "waiting"
+                        if (original.applied != null && !original.pending) {
+                            if (target.finder)
                                 finderState =
-                                    ((if (original!!.applied == LocalContrast.BLACK) "black"
+                                    ((if (original.applied == LocalContrast.BLACK) "black"
                                     else "white") +
-                                        (if (original!!.appliedSearchTint != null) "+icon" else ""))
-                            else if (original!!.applied == LocalContrast.BLACK) black++ else white++
+                                        (if (original.appliedSearchTint != null) "+icon" else ""))
+                            else if (original.applied == LocalContrast.BLACK) black++ else white++
                         }
+                    }
+                    if (updatedLabels > 0) {
+                        val totalMs = SystemClock.uptimeMillis() - captureStartedAt
+                        HookEntry.log(
+                            "LOCAL_LABEL_APPLIED updated=$updatedLabels workerMs=$workerMs totalMs=$totalMs"
+                        )
                     }
                     update(
                         ((if (black + white > 0) "active" else "waiting") +
@@ -887,8 +1172,27 @@ class HomeLabelBridge {
         )
     }
 
-    private fun readSamples(bitmap: Bitmap, target: Target, screenWidth: Int, ratio: Float): IntArray {
-        val width = bitmap.width
+    /** キャッシュ差し替え時の不要なコピーを避けるため、間引き比較で同一フレームかを高速判定する。 */
+    private fun sameFramePixels(a: IntArray, b: IntArray, length: Int): Boolean {
+        var i = 0
+        while (i < length) {
+            if (a[i] != b[i]) return false
+            i += 31
+        }
+        return true
+    }
+
+    /**
+     * 既に読み出し済みの縮小壁紙ピクセル配列からラベル領域を直接サンプリングする（JNI 呼び出しゼロ）。
+     */
+    private fun readSamplesFromPixels(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        target: Target,
+        screenWidth: Int,
+        ratio: Float,
+    ): IntArray {
         val overlay = target.overlay
         val overlayBounds = target.overlayBounds
         var count = 0
@@ -897,14 +1201,11 @@ class HomeLabelBridge {
             val left = max(0, (region.left * width / screenWidth).toInt())
             val right = min(width, ceil(region.right * width / screenWidth).toInt())
             val top = max(0, (region.top * ratio).toInt())
-            val bottom = min(bitmap.height, ceil(region.bottom * ratio).toInt())
+            val bottom = min(height, ceil(region.bottom * ratio).toInt())
             val regionWidth = right - left
             val regionHeight = bottom - top
             if (regionWidth <= 0 || regionHeight <= 0) continue
 
-            val area = regionWidth * regionHeight
-            if (regionPixels.size < area) regionPixels = IntArray(area)
-            bitmap.getPixels(regionPixels, 0, regionWidth, left, top, regionWidth, regionHeight)
             val stepX = max(1, regionWidth / 24)
             val stepY = max(1, regionHeight / 8)
             val columns = (regionWidth + stepX - 1) / stepX
@@ -914,13 +1215,14 @@ class HomeLabelBridge {
                 sampledPixels = sampledPixels.copyOf(max(required, sampledPixels.size * 2))
                 sampledLuminance = DoubleArray(sampledPixels.size)
             }
-            for (y in 0 until regionHeight step stepY) {
-                for (x in 0 until regionWidth step stepX) {
-                    var color = regionPixels[y * regionWidth + x]
+            for (y in top until bottom step stepY) {
+                val rowOffset = y * width
+                for (x in left until right step stepX) {
+                    var color = pixels[rowOffset + x]
                     if (overlay != null && overlayBounds != null) {
-                        val ox = (Math.round((left + x + 0.5f) * screenWidth / width) -
+                        val ox = (Math.round((x + 0.5f) * screenWidth / width) -
                             overlayBounds.left).coerceIn(0, overlayBounds.width() - 1)
-                        val oy = (Math.round((top + y + 0.5f) / ratio) -
+                        val oy = (Math.round((y + 0.5f) / ratio) -
                             overlayBounds.top).coerceIn(0, overlayBounds.height() - 1)
                         color = ColorUtils.compositeColors(overlay[oy * overlayBounds.width() + ox], color)
                     }
@@ -1027,6 +1329,7 @@ class HomeLabelBridge {
         @JvmField val regions: MutableList<RectF?>
         @JvmField val previous: Int?
         @JvmField var color: Int? = null
+        @JvmField var confident: Boolean = false
         @JvmField var pixels: IntArray? = null
         @JvmField var overlay: IntArray? = null
         @JvmField var overlayBounds: Rect? = null
@@ -1037,5 +1340,16 @@ class HomeLabelBridge {
             this.regions = regions
             this.previous = previous
         }
+    }
+
+    companion object {
+        // 384px 高（約 177×384 = 6.8万 px）でラベル帯 1 行あたり約 6×28 px を確保しつつ縮小コピー負荷を 1/7 以下にする。
+        private const val CAPTURE_MAX_HEIGHT = 384f
+        private const val LIVE_MIN_INTERVAL_MS = 16L
+        private const val TRANSITION_POLL_MS = 16L
+        private const val MAX_TRANSITION_RETRIES = 40
+        private const val SNAPSHOT_MAX_AGE_MS = 2000L
+        private const val EXPIRE_PENDING_MS = 1500L
+        private val BURST_DELAYS_MS = longArrayOf(16L, 40L, 72L, 112L, 168L, 240L, 340L, 480L, 680L, 960L, 1350L)
     }
 }
