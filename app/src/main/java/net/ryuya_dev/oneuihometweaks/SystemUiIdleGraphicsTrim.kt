@@ -1,7 +1,10 @@
 package net.ryuya_dev.oneuihometweaks
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.database.ContentObserver
 import android.os.Handler
 import android.os.HandlerThread
@@ -74,6 +77,7 @@ internal object SystemUiIdleGraphicsTrim {
     const val DEFAULT_ENABLED: Boolean = true
     private const val IDLE_DELAY_MS: Long = 15_000L
     private const val INITIAL_DELAY_MS: Long = 6_000L
+    private const val SCREEN_OFF_DELAY_MS: Long = 3_000L
 
     fun install(app: Context, loader: ClassLoader) {
         try {
@@ -178,9 +182,24 @@ internal object SystemUiIdleGraphicsTrim {
                 object : ContentObserver(worker) {
                     override fun onChange(selfChange: Boolean) = readConfig()
                 }
+            val screenOffReceiver =
+                object : BroadcastReceiver() {
+                    override fun onReceive(context: Context?, intent: Intent?) {
+                        if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                            schedule(SCREEN_OFF_DELAY_MS)
+                        }
+                    }
+                }
             ModernHook.afterGenerationActivation {
                 ConfigProvider.URI?.let {
                     app.contentResolver.registerContentObserver(it, false, observer)
+                }
+                runCatching {
+                    app.registerReceiver(
+                        screenOffReceiver,
+                        IntentFilter(Intent.ACTION_SCREEN_OFF),
+                        Context.RECEIVER_NOT_EXPORTED,
+                    )
                 }
                 worker.post { readConfig() }
             }
@@ -189,6 +208,7 @@ internal object SystemUiIdleGraphicsTrim {
                 main.removeCallbacks(trimTask)
                 worker.removeCallbacksAndMessages(null)
                 runCatching { app.contentResolver.unregisterContentObserver(observer) }
+                runCatching { app.unregisterReceiver(screenOffReceiver) }
                 thread.quit()
             }
             HookEntry.log(

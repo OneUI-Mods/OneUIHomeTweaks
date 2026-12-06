@@ -1084,7 +1084,7 @@ class HookEntry : XposedModule() {
             }
 
             override fun onActivityStopped(a: Activity) {
-                graphicsTrim?.stopped(a)
+                graphicsTrim?.stopped(a, isHome = a.javaClass.compatibleName() == "$LAUNCHER.Launcher")
             }
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) = Unit
         }

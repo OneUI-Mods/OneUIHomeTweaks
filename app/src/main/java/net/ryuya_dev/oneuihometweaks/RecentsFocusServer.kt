@@ -651,9 +651,10 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
                         instance = backend
                     }
                     installDispatch(loader)
+                    StockSnapshotCacheTrim.install(loader, atm)
+                    SystemServerGraphicsTrim.install(atm)
                     if (reviewedStock) {
                         if (BuildConfig.STOCK_BATTERY_PASS_THROUGH_LOCK) StockBatteryLockHooks.install(loader)
-                        if (BuildConfig.STOCK_SNAPSHOT_CACHE_TRIM) StockSnapshotCacheTrim.install(loader)
                         if (BuildConfig.STOCK_WIDGET_SIZE_SAVE_BATCH) StockWidgetSaveHooks.install(loader)
                         if (BuildConfig.STOCK_WIDGET_BROADCAST_WORKER) StockWidgetBroadcastHooks.install(loader)
                     }
