@@ -225,8 +225,8 @@ internal class InteractionRefresh(private val app: Application, private val home
             "com.sec.android.app.launcher.activities.LauncherActivity",
         )
 
-        fun supported() = Build.VERSION.SDK_INT == 37 && Build.MODEL == "SM-S948Q" &&
-            HookCompatibility.matchesClockBuild(Build.VERSION.SDK_INT, Build.DISPLAY)
+        fun supported() =
+            Build.VERSION.SDK_INT >= 37 && "samsung".equals(Build.MANUFACTURER, ignoreCase = true)
 
         fun install(app: Application, loader: ClassLoader, home: Boolean) {
             if (!supported()) return

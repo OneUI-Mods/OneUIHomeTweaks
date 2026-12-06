@@ -18,15 +18,10 @@ internal object BackGestureArrowHooks {
         "calculateArrowPath\$frameworks__base__packages__SystemUI__android_common__SystemUI_core"
 
     fun install(app: Application, loader: ClassLoader?) {
-        if (Build.VERSION.SDK_INT < 37 || !HookCompatibility.matchesClockBuild(37, Build.DISPLAY)) return
-        if (Build.VERSION.SDK_INT != 37) return
+        if (Build.VERSION.SDK_INT < 37) return
         if (app.packageName != "com.android.systemui") return
 
         try {
-            @Suppress("DEPRECATION")
-            val version = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
-            if (version != 37L) return
-
             installHook(loader)
         } catch (error: Exception) {
             HookEntry.log("STOCK_BACK_ARROW_PATH_CACHE_UNAVAILABLE ${error.javaClass.simpleName}")

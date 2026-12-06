@@ -21,11 +21,13 @@ object Android17Hooks {
         "samsung/m3qjpnw/m3q:17/CP2A.260605.016/S948QOPS1BZK6_SJP1BZK6:user/release-keys"
     const val CANDIDATE_FIRMWARE: String = "S948QOPU1BZI9"
 
-    fun matchesBuild(display: String?): Boolean = display == BUILD || display == BZJC_BUILD
+    /** ビルド番号縛りは廃止し、空でないビルド表記をすべて許容する（実際の互換性は各機能の契約検証で担保する）。 */
+    fun matchesBuild(display: String?): Boolean = !display.isNullOrBlank()
 
     @JvmStatic
     fun supportsRecentsFocus(sdk: Int, fingerprint: String?): Boolean {
-        return sdk == 37 && (fingerprint == FINGERPRINT || fingerprint == BZJC_FINGERPRINT)
+        // Fingerprint 縛りは廃止し、Android 17+ とランタイム契約検証で判定する。
+        return sdk >= 37
     }
 
     @JvmStatic
@@ -36,12 +38,7 @@ object Android17Hooks {
         device: String?,
         display: String?,
     ): Boolean {
-        // BZI9 and BZJC use the same reviewed launcher contracts.
-        // Each feature still resolves its full runtime contract before changing behavior.
-        return sdk == 37 &&
-            "samsung".equals(manufacturer, ignoreCase = true) &&
-            "SM-S948Q" == model &&
-            "m3q" == device &&
-            matchesBuild(display)
+        // 機種名・ビルド番号縛りは廃止し、Samsung 製の Android 17+ 端末で各機能のランタイム／DexKit 契約検証を行う。
+        return sdk >= 37 && "samsung".equals(manufacturer, ignoreCase = true)
     }
 }

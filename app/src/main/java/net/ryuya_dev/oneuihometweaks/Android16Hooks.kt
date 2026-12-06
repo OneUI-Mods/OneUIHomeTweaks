@@ -16,7 +16,8 @@ object Android16Hooks {
 
     @JvmStatic
     fun supportsRecentsFocus(sdk: Int, fingerprint: String?): Boolean {
-        return sdk == 36 && Android16Hooks.FINGERPRINT == fingerprint
+        // ビルド番号・Fingerprint 縛りは廃止し、SDK 36 とランタイム契約検証のみで判定する。
+        return sdk == 36
     }
 
     @JvmStatic

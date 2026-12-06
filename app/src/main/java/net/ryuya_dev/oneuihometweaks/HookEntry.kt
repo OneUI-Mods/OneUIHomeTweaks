@@ -940,14 +940,9 @@ class HookEntry : XposedModule() {
         if (!BuildConfig.LAUNCHER_FREE_GRID_SHUTDOWN_RECEIVER_WORKER &&
             !BuildConfig.LAUNCHER_FREE_GRID_INITIAL_PAGE_WORKER
         ) return
-        if (Build.VERSION.SDK_INT != 37 || !HookCompatibility.matchesClockBuild(37, Build.DISPLAY)) return
+        if (Build.VERSION.SDK_INT < 37) return
         try {
-            @Suppress("DEPRECATION")
-            val launcherVersion = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
-            if (!HookCompatibility.matchesLauncherVersion(37, launcherVersion)) return
-            @Suppress("DEPRECATION")
-            val homeUpVersion = app.packageManager.getPackageInfo("com.samsung.android.app.homestar", 0).longVersionCode
-            if (homeUpVersion != 1800005036L) return
+            // ビルド番号・固定 versionCode 縛りを廃止し、各フック自身の DexKit／ランタイム契約検証に委ねる。
             pages.setFreeGridClassObserver { workspace ->
                 LauncherLiveIconHooks.installHomeUp(app, workspace)
                 if (BuildConfig.LAUNCHER_FREE_GRID_SHUTDOWN_RECEIVER_WORKER) freeGridShutdownReceivers.install(workspace)

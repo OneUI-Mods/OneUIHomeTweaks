@@ -149,8 +149,10 @@ internal class QuickPanelRoutinesDetail(
 
     @Suppress("DEPRECATION")
     private fun refreshGate() {
+        // 固定 versionCode 縛りを廃止し、Routines パッケージ存在とフック側の契約検証で判定する。
         val supported = !retired && enabledByConfig && runCatching {
-            app.packageManager.getPackageInfo(ROUTINES_TILE.packageName, 0).longVersionCode == ROUTINES_VERSION
+            app.packageManager.getPackageInfo(ROUTINES_TILE.packageName, 0)
+            true
         }.getOrDefault(false)
         gate = Gate(supported, gate.generation + 1)
     }

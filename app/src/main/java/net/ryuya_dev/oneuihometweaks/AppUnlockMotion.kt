@@ -15,8 +15,6 @@ internal object AppUnlockMotion {
     fun install(app: Application, loader: ClassLoader) {
         if (Build.VERSION.SDK_INT < 33 || !HomeUnlockMotion.supportsDevice()) return
         try {
-            @Suppress("DEPRECATION")
-            if (app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode != 37L) return
             installHooks(app, loader)
             HookEntry.log("APP_UNLOCK_MOTION_READY")
         } catch (error: Exception) {

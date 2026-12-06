@@ -21,11 +21,8 @@ object HookCompatibility {
 
     @JvmStatic
     fun matchesLauncherVersion(sdk: Int, version: Long): Boolean {
-        return when (HookCompatibility.platform(sdk)) {
-            HookCompatibility.Platform.ANDROID_16 -> version == Android16Hooks.LAUNCHER_VERSION
-            HookCompatibility.Platform.ANDROID_17 -> version == Android17Hooks.LAUNCHER_VERSION
-            HookCompatibility.Platform.UNSUPPORTED -> false
-        }
+        // 特定の Launcher versionCode 縛りを廃止し、対象プラットフォーム＋各機能の DexKit／契約検証に委ねる。
+        return HookCompatibility.platform(sdk) != HookCompatibility.Platform.UNSUPPORTED && version > 0L
     }
 
     @JvmStatic
@@ -70,19 +67,16 @@ object HookCompatibility {
 
     @JvmStatic
     fun matchesClockBuild(sdk: Int, display: String?): Boolean {
-        return when (HookCompatibility.platform(sdk)) {
-            HookCompatibility.Platform.ANDROID_16 -> (Android16Hooks.BUILD == display)
-            HookCompatibility.Platform.ANDROID_17 -> Android17Hooks.matchesBuild(display)
-            HookCompatibility.Platform.UNSUPPORTED -> false
-        }
+        // ビルド番号縛りを廃止し、対象 Android プラットフォームで一律にランタイム契約検証へ進める。
+        return HookCompatibility.platform(sdk) != HookCompatibility.Platform.UNSUPPORTED
     }
 
     fun supportsRecentsFocusBackend(sdk: Int, fingerprint: String?): Boolean =
-        supportsRecentsFocus(sdk, fingerprint) || (sdk == 37 && fingerprint == Android17Hooks.BZK6_FINGERPRINT)
+        supportsRecentsFocus(sdk, fingerprint)
 
     /**
      * 低メモリ回収時のホーム／履歴アクティビティ保持機能が利用可能かを判定する。
-     * BZK6 を含む、system_server バックエンドが動作する対象ビルドで有効化する。
+     * ビルド番号縛りは廃止し、対象 Android プラットフォームとランタイム契約検証で有効化する。
      */
     @JvmStatic
     fun supportsLauncherActivityRetention(sdk: Int, fingerprint: String?): Boolean =
@@ -90,9 +84,9 @@ object HookCompatibility {
 
     @JvmStatic
     fun platform(sdk: Int): HookCompatibility.Platform {
-        return when (sdk) {
-            36 -> HookCompatibility.Platform.ANDROID_16
-            37 -> HookCompatibility.Platform.ANDROID_17
+        return when {
+            sdk == 36 -> HookCompatibility.Platform.ANDROID_16
+            sdk >= 37 -> HookCompatibility.Platform.ANDROID_17
             else -> HookCompatibility.Platform.UNSUPPORTED
         }
     }

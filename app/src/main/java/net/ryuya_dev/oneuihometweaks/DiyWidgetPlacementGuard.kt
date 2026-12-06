@@ -126,8 +126,7 @@ internal class DiyWidgetPlacementGuard {
         try {
             val discovery = runCatching { DexEvidence.deoptimizeDiyWidgetPlacement(apk, loader) }
             if (discovery.isFailure) {
-                check(Build.VERSION.INCREMENTAL == "S948QOPU1BZI9") { "DIY placement call sites unavailable" }
-                // Verified in Home Up 18.0.00.36 on this firmware.
+                // ビルド番号縛りは廃止し、対象メソッド群の存在と deoptimize 成功を実行時検証して安全にフォールバックする。
                 val layoutCallers = setOf("onDragDrop", "onSelectedItemMoveEvent", "translateTarget\$default")
                 val vmCallers = setOf("endReorder", "endReorder\$lambda\$4\$1", "endReorder\$lambda\$4\$2")
                 val callers = layout.declaredMethods.filter { it.name in layoutCallers } +

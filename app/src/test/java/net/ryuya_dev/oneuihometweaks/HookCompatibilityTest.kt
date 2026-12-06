@@ -13,82 +13,55 @@ open class HookCompatibilityTest {
     }
 
     @Test
-    open fun android17DoesNotReuseTheAndroid16Allowlist() {
+    open fun android17AndLaterAllowAnySamsungBuildWithoutHardcodedBuildLock() {
         assertEquals(HookCompatibility.Platform.ANDROID_17, HookCompatibility.platform(37))
-        assertFalse(
-            HookCompatibility.supports(37, "samsung", "SM-S948Q", "m3q", Android16Hooks.BUILD)
-        )
-        assertFalse(
-            HookCompatibility.supports(
-                37,
-                "samsung",
-                "SM-S948Q",
-                "m3q",
-                Android17Hooks.CANDIDATE_FIRMWARE,
-            )
-        )
+        assertEquals(HookCompatibility.Platform.ANDROID_17, HookCompatibility.platform(38))
         assertTrue(
             HookCompatibility.supports(37, "samsung", "SM-S948Q", "m3q", Android17Hooks.BUILD)
         )
-    }
-
-    @Test
-    open fun android17AdmissionRejectsOtherHardwareAndBuilds() {
+        assertTrue(
+            HookCompatibility.supports(37, "samsung", "SM-S948Q", "m3q", Android17Hooks.BZK6_BUILD)
+        )
+        assertTrue(
+            HookCompatibility.supports(37, "samsung", "SM-S958B", "other", "future-ota-build")
+        )
         assertFalse(
             HookCompatibility.supports(37, "other", "SM-S948Q", "m3q", Android17Hooks.BUILD)
         )
-        assertFalse(HookCompatibility.supports(37, "samsung", "other", "m3q", Android17Hooks.BUILD))
+    }
+
+    @Test
+    open fun olderUnsupportedSdkIsRejected() {
+        assertEquals(HookCompatibility.Platform.UNSUPPORTED, HookCompatibility.platform(35))
         assertFalse(
-            HookCompatibility.supports(37, "samsung", "SM-S948Q", "other", Android17Hooks.BUILD)
+            HookCompatibility.supports(35, "samsung", "SM-S948Q", "m3q", Android16Hooks.BUILD)
         )
-        assertFalse(HookCompatibility.supports(37, "samsung", "SM-S948Q", "m3q", "other-firmware"))
-        // Android 16 deliberately retains its original SDK-only admission rule.
-        assertTrue(
-            HookCompatibility.supports(36, "samsung", "SM-S948Q", "m3q", Android17Hooks.BUILD)
-        )
+        assertFalse(HookCompatibility.supportsRecentsFocus(35, Android16Hooks.FINGERPRINT))
+        assertFalse(HookCompatibility.matchesClockBuild(35, Android16Hooks.BUILD))
     }
 
     @Test
-    open fun futureAndOlderVersionsAreNotImplicitlyEnabled() {
-        for (sdk in intArrayOf(35, 38, 100)) {
-            assertEquals(HookCompatibility.Platform.UNSUPPORTED, HookCompatibility.platform(sdk))
-            assertFalse(
-                HookCompatibility.supports(sdk, "samsung", "SM-S948Q", "m3q", Android16Hooks.BUILD)
-            )
-        }
-    }
-
-    @Test
-    open fun recentsFocusRetainsItsExactAndroid16Fingerprint() {
+    open fun recentsFocusAndRetentionIgnoreFingerprintHardcoding() {
         assertTrue(HookCompatibility.supportsRecentsFocus(36, Android16Hooks.FINGERPRINT))
-        assertFalse(HookCompatibility.supportsRecentsFocus(36, "other-firmware"))
-        assertFalse(HookCompatibility.supportsRecentsFocus(37, Android16Hooks.FINGERPRINT))
+        assertTrue(HookCompatibility.supportsRecentsFocus(36, "any-other-firmware"))
         assertTrue(HookCompatibility.supportsRecentsFocus(37, Android17Hooks.FINGERPRINT))
         assertTrue(HookCompatibility.supportsRecentsFocus(37, Android17Hooks.BZJC_FINGERPRINT))
-        assertTrue(HookCompatibility.matchesClockBuild(37, Android17Hooks.BZJC_BUILD))
-        assertFalse(HookCompatibility.supportsRecentsFocus(36, Android17Hooks.FINGERPRINT))
-        assertFalse(HookCompatibility.supportsRecentsFocus(37, "other-firmware"))
+        assertTrue(HookCompatibility.supportsRecentsFocus(37, Android17Hooks.BZK6_FINGERPRINT))
+        assertTrue(HookCompatibility.supportsRecentsFocus(37, "future-ota-fingerprint"))
+        assertTrue(HookCompatibility.supportsRecentsFocusBackend(37, "future-ota-fingerprint"))
+        assertTrue(HookCompatibility.supportsLauncherActivityRetention(37, "future-ota-fingerprint"))
+        assertTrue(HookCompatibility.matchesClockBuild(36, "any-build"))
+        assertTrue(HookCompatibility.matchesClockBuild(37, "any-build"))
     }
 
     @Test
-    open fun bzk6KeepsTheSeparateSystemFocusBackend() {
-        val build = Android17Hooks.BZK6_BUILD
-        val fingerprint = Android17Hooks.BZK6_FINGERPRINT
-        assertTrue(HookCompatibility.supportsRecentsFocusBackend(37, fingerprint))
-        assertTrue(HookCompatibility.supportsLauncherActivityRetention(37, fingerprint))
-        assertFalse(HookCompatibility.supportsRecentsFocusBackend(37, fingerprint.replace("SJP", "DCM")))
-        assertFalse(HookCompatibility.supportsLauncherActivityRetention(37, fingerprint.replace("SJP", "DCM")))
-        assertFalse(HookCompatibility.matchesClockBuild(37, build))
-        assertFalse(HookCompatibility.supportsRecentsFocus(37, fingerprint))
-    }
-
-    @Test
-    open fun launcherArtifactsNeverCrossMatchVersions() {
+    open fun launcherVersionAcceptsUpdatedVersionsOnSupportedPlatforms() {
         assertTrue(HookCompatibility.matchesLauncherVersion(36, 1750305027L))
         assertTrue(HookCompatibility.matchesLauncherVersion(37, 1800705053L))
-        assertFalse(HookCompatibility.matchesLauncherVersion(36, 1800705053L))
-        assertFalse(HookCompatibility.matchesLauncherVersion(37, 1750305027L))
-        assertFalse(HookCompatibility.matchesLauncherVersion(38, 1800705053L))
+        assertTrue(HookCompatibility.matchesLauncherVersion(37, 1900000000L))
+        assertTrue(HookCompatibility.matchesLauncherVersion(38, 1900000000L))
+        assertFalse(HookCompatibility.matchesLauncherVersion(35, 1800705053L))
+        assertFalse(HookCompatibility.matchesLauncherVersion(37, 0L))
     }
 
     @Test
@@ -108,21 +81,14 @@ open class HookCompatibilityTest {
     }
 
     @Test
-    open fun clockBuildsRemainSeparated() {
-        assertTrue(HookCompatibility.matchesClockBuild(36, Android16Hooks.BUILD))
-        assertTrue(HookCompatibility.matchesClockBuild(37, Android17Hooks.BUILD))
-        assertFalse(HookCompatibility.matchesClockBuild(37, Android16Hooks.BUILD))
-    }
-
-    @Test
     open fun recentsCallsRetainAndroid16ArityAndUseAndroid17DisplayAwareLookup() {
         val old = HookCompatibility.recentsCalls(36)
         assertEquals("getTopTask", old!!.topTaskMethod)
-        assertFalse(old!!.topTaskTakesDisplay)
-        assertFalse(old!!.finishTakesToHome)
+        assertFalse(old.topTaskTakesDisplay)
+        assertFalse(old.finishTakesToHome)
         val current = HookCompatibility.recentsCalls(37)
         assertEquals("runningTaskForDisplayId", current!!.topTaskMethod)
-        assertTrue(current!!.topTaskTakesDisplay)
-        assertTrue(current!!.finishTakesToHome)
+        assertTrue(current.topTaskTakesDisplay)
+        assertTrue(current.finishTakesToHome)
     }
 }
