@@ -55,7 +55,8 @@ internal object SystemServerGraphicsTrim {
                 if (retired.get() || hasVisibleSystemWindow()) return@Runnable
                 runCatching {
                     trimCaches.invoke(null, cacheTrimAll)
-                    HookEntry.log("SYSTEM_SERVER_GRAPHICS_TRIM_EXECUTED")
+                    val purged = NativeHeapPurge.purge()
+                    HookEntry.log("SYSTEM_SERVER_GRAPHICS_TRIM_EXECUTED heapPurged=$purged")
                 }.onFailure { error ->
                     HookEntry.log("SYSTEM_SERVER_GRAPHICS_TRIM_FAILED ${error.javaClass.simpleName}")
                 }

@@ -36,7 +36,8 @@ internal class LauncherGraphicsTrim private constructor(
         if (traced) Trace.beginSection("OneUI Home hidden graphics trim")
         try {
             trimAllCaches()
-            HookEntry.log("LAUNCHER_HIDDEN_GRAPHICS_TRIM")
+            val purged = NativeHeapPurge.purge()
+            HookEntry.log("LAUNCHER_HIDDEN_GRAPHICS_TRIM heapPurged=$purged")
         } catch (error: ReflectiveOperationException) {
             available = false
             HookEntry.log("LAUNCHER_GRAPHICS_TRIM_FAILED " + error.javaClass.simpleName)
@@ -52,7 +53,8 @@ internal class LauncherGraphicsTrim private constructor(
         try {
             // アクティブなテクスチャやフォントキャッシュを残し、解放可能なGPUスクラッチ／ステンシルのみ回収する。
             trimScratchResources()
-            HookEntry.log("LAUNCHER_IDLE_SCRATCH_TRIM")
+            val purged = NativeHeapPurge.purge()
+            HookEntry.log("LAUNCHER_IDLE_SCRATCH_TRIM heapPurged=$purged")
         } catch (error: ReflectiveOperationException) {
             available = false
             HookEntry.log("LAUNCHER_IDLE_SCRATCH_TRIM_FAILED " + error.javaClass.simpleName)

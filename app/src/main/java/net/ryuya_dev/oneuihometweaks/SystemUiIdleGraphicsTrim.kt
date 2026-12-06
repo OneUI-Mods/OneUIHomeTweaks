@@ -129,7 +129,12 @@ internal object SystemUiIdleGraphicsTrim {
                 runCatching {
                     // 描画コンテキストを維持したまま、CPUグリフキャッシュと未使用GPUスクラッチだけを解放する。
                     trimCaches.invoke(null, cacheTrimAll)
-                    HookEntry.log("SYSTEMUI_GRAPHICS_TRIM_EXECUTED")
+                    worker.post {
+                        if (!retired.get()) {
+                            val purged = NativeHeapPurge.purge()
+                            HookEntry.log("SYSTEMUI_GRAPHICS_TRIM_EXECUTED heapPurged=$purged")
+                        }
+                    }
                 }.onFailure { error ->
                     HookEntry.log("SYSTEMUI_GRAPHICS_TRIM_FAILED ${error.javaClass.simpleName}")
                 }

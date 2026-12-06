@@ -23,21 +23,24 @@ android {
     }
     buildToolsVersion = "37.0.0"
     buildFeatures { buildConfig = true }
-    if (launcherCpuIconUpload) {
-        ndkVersion = "29.0.13113456"
-        externalNativeBuild {
-            cmake {
-                path = file("src/main/cpp/CMakeLists.txt")
-                version = "3.22.1"
-            }
+    ndkVersion = "29.0.13113456"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
     defaultConfig {
         applicationId = "net.ryuya_dev.oneuihometweaks"
         minSdk = 35
         targetSdk = 37
-        versionCode = 383
-        versionName = "0.21.316"
+        versionCode = 385
+        versionName = "0.21.318"
+        externalNativeBuild {
+            cmake {
+                abiFilters("arm64-v8a")
+            }
+        }
         buildConfigField(
             "boolean", "HEAP_DUMP_AFTER_RELOAD",
             (providers.gradleProperty("heapDumpAfterReload").orNull == "true").toString(),
