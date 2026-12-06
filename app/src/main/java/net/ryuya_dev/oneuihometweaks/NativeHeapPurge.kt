@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import net.ryuya_dev.oneuihometweaks.compat.DexKitNative
 import java.io.IOException
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
 /**
  * Bionic Scudo の mallopt(M_PURGE_ALL, 0) を呼び出し、プロセス内の解放済みネイティブヒープ
@@ -29,11 +30,20 @@ internal object NativeHeapPurge {
         }
     }
 
-    private val frameworkPurge: Method? by lazy {
+    private val frameworkPurge: Pair<Method, Method?>? by lazy {
         runCatching {
-            Class.forName("android.app.ActivityThread")
-                .getDeclaredMethod("nPurgePendingResources")
-                .apply { isAccessible = true }
+            val atClass = Class.forName("android.app.ActivityThread")
+            val method =
+                runCatching { atClass.getDeclaredMethod("nPurgePendingResources") }
+                    .getOrElse { atClass.getDeclaredMethod("purgePendingResources") }
+                    .apply { isAccessible = true }
+            val current =
+                if (Modifier.isStatic(method.modifiers)) {
+                    null
+                } else {
+                    atClass.getDeclaredMethod("currentActivityThread").apply { isAccessible = true }
+                }
+            method to current
         }.getOrNull()
     }
 
@@ -46,10 +56,14 @@ internal object NativeHeapPurge {
                 HookEntry.log("NATIVE_HEAP_PURGE_FAILED ${error.javaClass.simpleName}")
             }
         }
-        val method = frameworkPurge ?: return false
+        val pair = frameworkPurge ?: return false
         return runCatching {
-            method.invoke(null)
+            val receiver = pair.second?.invoke(null)
+            if (pair.second != null && receiver == null) return@runCatching false
+            pair.first.invoke(receiver)
             true
+        }.onFailure { error ->
+            HookEntry.log("NATIVE_HEAP_PURGE_FALLBACK_FAILED ${error.javaClass.simpleName}")
         }.getOrDefault(false)
     }
 
