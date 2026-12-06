@@ -146,4 +146,6 @@
   <string name="home_graphics_trim_note">Frees unused drawing cache after Home has been hidden for 12 seconds. You can use it together with Keep Home in memory. Off by default.</string>
   <string name="recents_thumbnail_cache_diet">Limit Recents thumbnail cache in Home</string>
   <string name="recents_thumbnail_cache_diet_note">Caps One UI Home’s in-memory Recents thumbnail cache to recent apps (10 main / 6 carousel instead of 40 / 20). Older previews reload on demand.</string>
+  <string name="systemui_graphics_trim">Free SystemUI drawing cache when shade is idle</string>
+  <string name="systemui_graphics_trim_note">Frees unused glyph and scratch GPU caches 15 seconds after the notification shade closes while keeping the rendering context active.</string>
 </resources>

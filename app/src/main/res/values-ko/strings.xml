@@ -146,4 +146,6 @@
   <string name="home_graphics_trim_note">홈 화면이 12초 동안 숨겨지면 사용하지 않는 그리기 캐시를 비웁니다. 홈 화면을 메모리에 유지하는 기능과 함께 쓸 수 있습니다. 기본값은 꺼짐입니다.</string>
   <string name="recents_thumbnail_cache_diet">홈의 최근 앱 썸네일 캐시 제한</string>
   <string name="recents_thumbnail_cache_diet_note">One UI Home이 메모리에 보관하는 최근 앱 썸네일 상한을 최근 앱 위주(기본 10개 / 캐러셀 6개, 순정 40 / 20개)로 줄입니다. 오래된 미리보기는 필요할 때 다시 불러옵니다.</string>
+  <string name="systemui_graphics_trim">알림창 대기 시 SystemUI 그리기 캐시 비우기</string>
+  <string name="systemui_graphics_trim_note">알림창이 닫힌 뒤 15초가 지나면 렌더링 컨텍스트를 유지한 채 사용하지 않는 글리프 및 GPU 스크래치 캐시를 해제합니다.</string>
 </resources>

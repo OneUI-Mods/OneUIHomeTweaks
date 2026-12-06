@@ -18,6 +18,7 @@ internal object DexKitConfig {
             "home-preview-v2",
             net.ryuya_dev.oneuihometweaks.HomeUnlockDiscovery.RULE,
             net.ryuya_dev.oneuihometweaks.RecentsThumbnailCacheDiscovery.RULE,
+            net.ryuya_dev.oneuihometweaks.SystemUiIdleGraphicsTrimDiscovery.RULE,
             "volumestar-v2",
             VOLUMESTAR_RULE,
             "volumestar-glass-v2",

@@ -14,6 +14,7 @@ internal class SignedSystemUiHooks(private val clockOnly: Boolean = false) : Sys
         }
         if (BuildConfig.SHADE_FRAME_RATE_CACHE) ShadeFrameRateRequests.install(loader)
         if (BuildConfig.SHADE_TRIM_DEBOUNCE) ShadeGraphicsTrim.install(loader)
+        SystemUiIdleGraphicsTrim.install(app, loader)
         if (BuildConfig.SHADE_PERF_TRACE && Build.VERSION.SDK_INT == 37) {
             ShadePerformanceTrace.install(loader)
         }

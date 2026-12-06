@@ -146,4 +146,6 @@
   <string name="home_graphics_trim_note">主畫面隱藏 12 秒後釋放未使用的繪圖快取。可以與「在記憶體中保留主畫面」一起使用。預設關閉。</string>
   <string name="recents_thumbnail_cache_diet">限制主畫面中的最近應用程式縮圖快取</string>
   <string name="recents_thumbnail_cache_diet_note">將 One UI Home 記憶體中保留的最近應用程式縮圖上限縮減至近期項目（主快取 10 個 / 輪播 6 個，原廠為 40 / 20 個）。較早的預覽會在需要時重新載入。</string>
+  <string name="systemui_graphics_trim">通知列閒置時清理 SystemUI 繪圖快取</string>
+  <string name="systemui_graphics_trim_note">通知列關閉 15 秒後，在維持渲染內容的同時釋放未使用的字形與 GPU 暫存快取。</string>
 </resources>

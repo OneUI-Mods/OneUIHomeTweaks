@@ -146,4 +146,6 @@
   <string name="home_graphics_trim_note">主屏幕隐藏 12 秒后释放未使用的绘图缓存。可以与「在内存中保留主屏幕」一起使用。默认关闭。</string>
   <string name="recents_thumbnail_cache_diet">限制主屏幕中的最近任务缩略图缓存</string>
   <string name="recents_thumbnail_cache_diet_note">将 One UI Home 内存中保留的最近任务缩略图上限缩减至近期应用（主缓存 10 个 / 轮播 6 个，原厂为 40 / 20 个）。较早的预览会在需要时重新加载。</string>
+  <string name="systemui_graphics_trim">通知栏空闲时清理 SystemUI 绘图缓存</string>
+  <string name="systemui_graphics_trim_note">通知栏关闭 15 秒后，在保持渲染上下文的同时释放未使用的字形与 GPU 临时缓存。</string>
 </resources>

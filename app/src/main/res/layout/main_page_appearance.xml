@@ -82,6 +82,16 @@
           style="@style/TweaksNote"
           android:paddingBottom="10dp"
           android:text="@string/interaction_refresh_hint" />
+        <com.google.android.material.materialswitch.MaterialSwitch
+          android:id="@+id/systemui_graphics_trim"
+          style="@style/TweaksSwitch"
+          android:saveEnabled="false"
+          android:text="@string/systemui_graphics_trim" />
+        <TextView
+          android:id="@+id/systemui_graphics_trim_hint"
+          style="@style/TweaksNote"
+          android:paddingBottom="10dp"
+          android:text="@string/systemui_graphics_trim_note" />
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 

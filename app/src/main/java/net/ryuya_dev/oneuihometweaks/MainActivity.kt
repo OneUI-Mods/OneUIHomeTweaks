@@ -233,7 +233,8 @@ class MainActivity : AppCompatActivity() {
     private fun bindAppearance(page: View) {
         if (HomeUnlockMotion.usesLauncherOnly()) {
             for (id in intArrayOf(R.id.appearance_links, R.id.appearance_volume, R.id.appearance_preview_card,
-                R.id.interaction_refresh, R.id.interaction_refresh_hint)) {
+                R.id.interaction_refresh, R.id.interaction_refresh_hint,
+                R.id.systemui_graphics_trim, R.id.systemui_graphics_trim_hint)) {
                 page.requireViewById<View>(id).visibility = View.GONE
             }
             bindSwitch(page, R.id.systemui_enabled, "systemui_enabled")
@@ -251,6 +252,12 @@ class MainActivity : AppCompatActivity() {
         }
         bindMode(page, R.id.volume_mode, "volume", 0, R.string.volume_system, R.string.volume_light, R.string.volume_dark)
         bindSwitch(page, R.id.systemui_enabled, "systemui_enabled")
+        bindSwitch(
+            page,
+            R.id.systemui_graphics_trim,
+            SystemUiIdleGraphicsTrim.KEY,
+            default = SystemUiIdleGraphicsTrim.DEFAULT_ENABLED,
+        )
         bindSwitch(page, R.id.interaction_refresh, InteractionRefresh.KEY, default = false)
         val interactionVisibility = if (InteractionRefresh.supported()) View.VISIBLE else View.GONE
         page.requireViewById<View>(R.id.interaction_refresh).visibility = interactionVisibility
