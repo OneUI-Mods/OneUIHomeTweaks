@@ -36,8 +36,8 @@ android {
         applicationId = "net.ryuya_dev.oneuihometweaks"
         minSdk = 35
         targetSdk = 37
-        versionCode = 381
-        versionName = "0.21.314"
+        versionCode = 382
+        versionName = "0.21.315"
         buildConfigField(
             "boolean", "HEAP_DUMP_AFTER_RELOAD",
             (providers.gradleProperty("heapDumpAfterReload").orNull == "true").toString(),
@@ -301,7 +301,7 @@ android {
     buildTypes {
         release {
             isDebuggable = false
-            isMinifyEnabled = providers.gradleProperty("shrinkOneUiReleaseDex").orNull == "true"
+            isMinifyEnabled = providers.gradleProperty("shrinkOneUiReleaseDex").orNull != "false"
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("distribution")
         }

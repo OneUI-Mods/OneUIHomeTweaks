@@ -1,7 +1,17 @@
-# Vector loads the complete APK DEX into every scoped process. Strip unreachable code
-# while leaving reflection names and compiled hook behavior intact.
+# Vectorはスコープ内の全プロセスへAPKのDEX全体を展開するため、
+# 難読化・最適化は無効にしたまま未到達のライブラリコードのみを除去する。
 -dontobfuscate
 -dontoptimize
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions
 
-# Vector discovers this class from META-INF/xposed/java_init.list, outside the manifest.
--keep class net.ryuya_dev.oneuihometweaks.HookEntry { *; }
+# モジュール本体および反射・動的読み込み対象クラスはすべて保持する。
+-keep class net.ryuya_dev.oneuihometweaks.** { *; }
+
+# libxposed API / Vector サービスおよびDexKit JNI連携クラスを保持する。
+-keep class io.github.libxposed.** { *; }
+-dontwarn io.github.libxposed.**
+-keep class org.luckypray.dexkit.** { *; }
+-dontwarn org.luckypray.dexkit.**
+-dontwarn org.jf.**
+-dontwarn com.google.common.**
+-dontwarn javax.annotation.**
