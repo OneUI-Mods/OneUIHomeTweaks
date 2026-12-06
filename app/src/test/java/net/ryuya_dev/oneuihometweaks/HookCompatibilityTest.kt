@@ -75,7 +75,9 @@ open class HookCompatibilityTest {
         val build = Android17Hooks.BZK6_BUILD
         val fingerprint = Android17Hooks.BZK6_FINGERPRINT
         assertTrue(HookCompatibility.supportsRecentsFocusBackend(37, fingerprint))
+        assertTrue(HookCompatibility.supportsLauncherActivityRetention(37, fingerprint))
         assertFalse(HookCompatibility.supportsRecentsFocusBackend(37, fingerprint.replace("SJP", "DCM")))
+        assertFalse(HookCompatibility.supportsLauncherActivityRetention(37, fingerprint.replace("SJP", "DCM")))
         assertFalse(HookCompatibility.matchesClockBuild(37, build))
         assertFalse(HookCompatibility.supportsRecentsFocus(37, fingerprint))
     }

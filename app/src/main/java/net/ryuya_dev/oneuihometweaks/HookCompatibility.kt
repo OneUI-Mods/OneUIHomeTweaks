@@ -80,6 +80,14 @@ object HookCompatibility {
     fun supportsRecentsFocusBackend(sdk: Int, fingerprint: String?): Boolean =
         supportsRecentsFocus(sdk, fingerprint) || (sdk == 37 && fingerprint == Android17Hooks.BZK6_FINGERPRINT)
 
+    /**
+     * 低メモリ回収時のホーム／履歴アクティビティ保持機能が利用可能かを判定する。
+     * BZK6 を含む、system_server バックエンドが動作する対象ビルドで有効化する。
+     */
+    @JvmStatic
+    fun supportsLauncherActivityRetention(sdk: Int, fingerprint: String?): Boolean =
+        supportsRecentsFocusBackend(sdk, fingerprint)
+
     @JvmStatic
     fun platform(sdk: Int): HookCompatibility.Platform {
         return when (sdk) {

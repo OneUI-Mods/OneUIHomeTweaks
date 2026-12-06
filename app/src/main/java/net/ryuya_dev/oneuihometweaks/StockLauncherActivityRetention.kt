@@ -8,7 +8,10 @@ import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
 
-/** Optionally retains the stock Home and Recents activities during stopped-activity memory reclaim. */
+/**
+ * 非表示アクティビティの低メモリ回収（WindowProcessController.releaseSomeActivities -> destroyImmediately("low-mem")）時に、
+ * One UI のホーム画面・履歴画面アクティビティをメモリに保持するフック。
+ */
 internal object StockLauncherActivityRetention {
     const val HOME_KEY = "keep_home_activity"
     const val RECENTS_KEY = "keep_recents_activity"
@@ -21,9 +24,11 @@ internal object StockLauncherActivityRetention {
         private set
     @Volatile var policy = Policy()
 
-    fun supportsDevice(): Boolean = Android17Hooks.supportsRecentsFocus(Build.VERSION.SDK_INT, Build.FINGERPRINT)
+    fun supportsDevice(): Boolean =
+        HookCompatibility.supportsLauncherActivityRetention(Build.VERSION.SDK_INT, Build.FINGERPRINT)
 
     fun install(loader: ClassLoader) {
+        available = false
         if (!supportsDevice()) return
         try {
             val process = DexSymbols.findClass("com.android.server.wm.WindowProcessController", false, loader)
@@ -67,9 +72,11 @@ internal object StockLauncherActivityRetention {
                 HookEntry.log("LAUNCHER_ACTIVITY_RETAINED_LOW_MEMORY $screen")
                 false
             }
+            ModernHook.onGenerationRetired { available = false }
             available = true
             HookEntry.log("LAUNCHER_ACTIVITY_RETENTION_READY")
         } catch (error: Exception) {
+            available = false
             HookEntry.log("LAUNCHER_ACTIVITY_RETENTION_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}")
         }
     }
