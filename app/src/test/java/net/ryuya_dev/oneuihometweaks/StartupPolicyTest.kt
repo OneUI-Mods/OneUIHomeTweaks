@@ -44,4 +44,28 @@ open class StartupPolicyTest {
             StartupPolicy.nextCount(Int.MAX_VALUE, false, 1000, 2000, StartupPolicy.Exit.CRASH),
         )
     }
+
+    @Test
+    open fun backgroundAnrIsExcludedFromCrashClassification() {
+        assertEquals(
+            StartupPolicy.Exit.INTENTIONAL,
+            StartupPolicy.classifyExit(StartupPolicy.REASON_ANR, 125, "bg anr: Broadcast of Intent"),
+        )
+        assertEquals(
+            StartupPolicy.Exit.INTENTIONAL,
+            StartupPolicy.classifyExit(StartupPolicy.REASON_ANR, 230, "Broadcast of Intent"),
+        )
+        assertEquals(
+            StartupPolicy.Exit.CRASH,
+            StartupPolicy.classifyExit(StartupPolicy.REASON_ANR, 100, "Input dispatching timed out"),
+        )
+        assertEquals(
+            StartupPolicy.Exit.CRASH,
+            StartupPolicy.classifyExit(StartupPolicy.REASON_CRASH, 230, "java.lang.RuntimeException"),
+        )
+        assertEquals(
+            StartupPolicy.Exit.CRASH,
+            StartupPolicy.classifyExit(StartupPolicy.REASON_CRASH_NATIVE, 230, null),
+        )
+    }
 }

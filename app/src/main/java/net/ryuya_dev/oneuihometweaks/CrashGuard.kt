@@ -1,7 +1,6 @@
 package net.ryuya_dev.oneuihometweaks
 
 import android.app.ActivityManager
-import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Process
 import android.os.SystemClock
@@ -137,15 +136,12 @@ class CrashGuard private constructor(context: Context, fileName: String) {
                                 exit.getTimestamp() < previous
                         )
                             continue
-                        val reason = exit.getReason()
                         lastExit =
-                            if (
-                                reason == ApplicationExitInfo.REASON_CRASH ||
-                                    reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
-                                    reason == ApplicationExitInfo.REASON_ANR
+                            StartupPolicy.classifyExit(
+                                exit.getReason(),
+                                exit.getImportance(),
+                                exit.getDescription(),
                             )
-                                StartupPolicy.Exit.CRASH
-                            else StartupPolicy.Exit.INTENTIONAL
                         break
                     }
                 } catch (ignored: RuntimeException) {
