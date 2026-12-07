@@ -87,18 +87,28 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         INVALID,
     }
 
-    // The draw hook only uses these matrices synchronously, before submitting the transaction.
+    // 描画フックはメインスレッド上で同期的にのみ動作するため、毎フレームの確保を避けて再利用する。
     private val shaderMatrix = Matrix()
     private val sceneMatrix = Matrix()
     private val outputMatrix = Matrix()
+    private val inverseMatrix = Matrix()
+    private val localToSourceMatrix = Matrix()
+    private val relativeMatrix = Matrix()
+    private val inverseGlobalMatrix = Matrix()
+    private val leashMatrix = Matrix()
+    private val sourceClipPath = Path()
+    private val cropBounds = RectF()
+    private val sourceRectF = RectF()
+    private val sourceCropRect = Rect()
     private val shaderValues = FloatArray(9)
     private val sceneValues = FloatArray(9)
     private val outputValues = FloatArray(9)
+    private val relativeValues = FloatArray(9)
     private val geometryWorkspace = RecentsLiveGeometry.Workspace()
+    private val lastFrameKey = RecentsLiveFrameKey()
     private var updating: Boolean = false
     private var logged: Boolean = false
     private var visualSuspended: Boolean = false
-    private var lastGeometry: String? = null
     private var viewportWidth: Int = 0
     private var viewportHeight: Int = 0
     private var viewportRotation: Int = 0
@@ -149,7 +159,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         setAlpha.invoke(props, 0f)
         schedule.invoke(syncApplier, tx)
         visualSuspended = true
-        lastGeometry = null
+        lastFrameKey.reset()
         HookEntry.log(reason)
     }
 
@@ -388,7 +398,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         }
         syncApplier = applier.newInstance(root)
         releaseCheck.invoke(targets, syncApplier)
-        root!!.invalidate()
+        // ルート全体のDisplayList再構築を避け、対象カードのみ無効化して初回描画を最短化する。
         scene!!.invalidate()
         HookEntry.log(
             ("RECENTS_LIVE_SURFACE_BOUND viewport=" +
@@ -488,58 +498,57 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         val bounds: MutableList<*>? = args[2] as MutableList<*>?
         val corners: MutableList<*>? = args[3] as MutableList<*>?
         if (bounds!!.size != 1 || corners!!.size != 1) return RecentsLiveSurface.Draw.INVALID
-        val path =
-            Path(
-                tiltPath.invoke(
-                    scene,
-                    bounds!!.get(0),
-                    corners!!.get(0),
-                    args[4],
-                    tilt.invoke(scene),
-                ) as Path?
-            )
-        val geometry: String =
-            output.toString() +
-                bounds!!.get(0) +
-                (corners!!.get(0) as FloatArray?).contentToString()
-        if (!blur.valid()) return RecentsLiveSurface.Draw.INVALID
-        if (geometry == lastGeometry) return RecentsLiveSurface.Draw.LIVE
-        val inverse = Matrix()
-        if (!output.invert(inverse)) return RecentsLiveSurface.Draw.INVALID
-        val localToSource = Matrix()
-        localToSource.setConcat(inverse, global)
-        val sourceClip = Path(path)
-        sourceClip.transform(localToSource)
-        val cropBounds = RectF()
-        sourceClip.computeBounds(cropBounds, true)
-        if (!cropBounds.intersect(RectF(source))) return RecentsLiveSurface.Draw.INVALID
-        val sourceCrop =
-            Rect(
-                max(source!!.left, (floor(cropBounds.left)).toInt()),
-                max(source!!.top, (floor(cropBounds.top)).toInt()),
-                min(source!!.right, (ceil(cropBounds.right)).toInt()),
-                min(source!!.bottom, (ceil(cropBounds.bottom)).toInt()),
-            )
-        val rr = corners!!.get(0) as? FloatArray
+        val boundRect = bounds.get(0) as? RectF ?: return RecentsLiveSurface.Draw.INVALID
+        val rr = corners.get(0) as? FloatArray
         if (rr == null || rr.size != 8) return RecentsLiveSurface.Draw.INVALID
+        if (!blur.valid()) return RecentsLiveSurface.Draw.INVALID
+        if (
+            lastFrameKey.matches(
+                outputValues,
+                boundRect.left,
+                boundRect.top,
+                boundRect.right,
+                boundRect.bottom,
+                rr,
+            )
+        ) {
+            return RecentsLiveSurface.Draw.LIVE
+        }
+        val tiltRaw =
+            tiltPath.invoke(
+                scene,
+                boundRect,
+                rr,
+                args[4],
+                tilt.invoke(scene),
+            ) as? Path ?: return RecentsLiveSurface.Draw.INVALID
+        if (!output.invert(inverseMatrix)) return RecentsLiveSurface.Draw.INVALID
+        localToSourceMatrix.setConcat(inverseMatrix, global)
+        sourceClipPath.set(tiltRaw)
+        sourceClipPath.transform(localToSourceMatrix)
+        sourceClipPath.computeBounds(cropBounds, true)
+        sourceRectF.set(source!!)
+        if (!cropBounds.intersect(sourceRectF)) return RecentsLiveSurface.Draw.INVALID
+        sourceCropRect.set(
+            max(source!!.left, (floor(cropBounds.left)).toInt()),
+            max(source!!.top, (floor(cropBounds.top)).toInt()),
+            min(source!!.right, (ceil(cropBounds.right)).toInt()),
+            min(source!!.bottom, (ceil(cropBounds.bottom)).toInt()),
+        )
         for (corner in rr) if (!java.lang.Float.isFinite(corner) || abs(corner - rr[0]) > .1)
             return RecentsLiveSurface.Draw.INVALID
-        val relative = Matrix()
-        val inverseGlobal = Matrix()
-        if (!global.invert(inverseGlobal)) return RecentsLiveSurface.Draw.INVALID
-        relative.setConcat(inverseGlobal, output)
-        val relativeValues = FloatArray(9)
-        relative.getValues(relativeValues)
+        if (!global.invert(inverseGlobalMatrix)) return RecentsLiveSurface.Draw.INVALID
+        relativeMatrix.setConcat(inverseGlobalMatrix, output)
+        relativeMatrix.getValues(relativeValues)
         val contentScale =
             sqrt(abs(relativeValues[0] * relativeValues[4] - relativeValues[1] * relativeValues[3]))
         if (!java.lang.Double.isFinite((contentScale).toDouble()) || contentScale <= 0)
             return RecentsLiveSurface.Draw.INVALID
         val tx = transaction.newInstance()
         val props = forSurface.invoke(tx, appLeash)
-        val leashMatrix = Matrix()
         leashMatrix.setConcat(viewportToLeash, output)
         setMatrix.invoke(props, leashMatrix)
-        setCrop.invoke(props, sourceCrop)
+        setCrop.invoke(props, sourceCropRect)
         setRadius.invoke(props, (rr[0] / contentScale).toFloat())
         setAlpha.invoke(props, 1f)
         show.invoke(props)
@@ -547,7 +556,14 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         relativeLayer.invoke(raw, appLeash, recentsLeash, -1)
         blur.apply(raw!!)
         schedule.invoke(syncApplier, tx)
-        lastGeometry = geometry
+        lastFrameKey.update(
+            outputValues,
+            boundRect.left,
+            boundRect.top,
+            boundRect.right,
+            boundRect.bottom,
+            rr,
+        )
         if (visualSuspended) {
             visualSuspended = false
             HookEntry.log("RECENTS_LIVE_RESUMED native geometry available")
@@ -573,7 +589,8 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         if (root != null && root!!.getViewTreeObserver().isAlive())
             root!!.getViewTreeObserver().removeOnPreDrawListener(preDraw)
         blur.clear()
-        if (root != null) root!!.invalidate()
+        // クリア時は穴あきカードのみ再描画し、ルート全体のDisplayList破棄を避ける。
+        scene?.invalidate()
         scene = null
         root = scene
         recentsLeash = null
@@ -583,7 +600,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         sourceSpace = null
         syncApplier = null
         logged = false
-        lastGeometry = null
+        lastFrameKey.reset()
     }
 
     fun uninstall() {

@@ -865,6 +865,9 @@ class RecentsLiveTileHooks {
         else s.boundRoot = root
     }
 
+    private val touchPoint = FloatArray(2)
+    private val touchMatrix = Matrix()
+
     @Throws(Exception::class)
     private fun navigation(
         s: RecentsLiveTileHooks.Session,
@@ -872,18 +875,19 @@ class RecentsLiveTileHooks {
         event: MotionEvent,
     ): RecentsNavigationGesture.Decision? {
         if (s.navigation == null) return RecentsNavigationGesture.NONE
-        val xy = floatArrayOf(event.getX(), event.getY())
-        val matrix = Matrix()
-        view.transformMatrixToGlobal(matrix)
-        matrix.mapPoints(xy)
-        return s!!
+        touchPoint[0] = event.getX()
+        touchPoint[1] = event.getY()
+        touchMatrix.reset()
+        view.transformMatrixToGlobal(touchMatrix)
+        touchMatrix.mapPoints(touchPoint)
+        return s
             .navigation!!
             .event(
                 event.getDownTime(),
                 event.getActionMasked(),
                 event.getPointerCount(),
-                xy[0],
-                xy[1],
+                touchPoint[0],
+                touchPoint[1],
             )
     }
 

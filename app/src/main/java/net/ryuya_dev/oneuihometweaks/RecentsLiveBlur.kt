@@ -155,8 +155,9 @@ class RecentsLiveBlur(loader: ClassLoader?) {
     fun apply(tx: Transaction) {
         check(valid()) { "Native backdrop changed" }
         val first: Boolean = !active
+        if (!first) return
         active = true
-        if (first) for (b in backdrops) setRadius.invoke(b!!.drawable, 0)
+        for (b in backdrops) setRadius.invoke(b!!.drawable, 0)
         if (effectLayer != null) {
             cropLayer.invoke(tx, effectLayer, viewport)
             setBackgroundBlur.invoke(tx, effectLayer, blurRadius)
@@ -164,7 +165,7 @@ class RecentsLiveBlur(loader: ClassLoader?) {
             tx.setAlpha(effectLayer!!, 1f)
             showLayer.invoke(tx, effectLayer)
         }
-        if (first) HookEntry.log("RECENTS_LIVE_BLUR_SEPARATED radius=" + blurRadius)
+        HookEntry.log("RECENTS_LIVE_BLUR_SEPARATED radius=" + blurRadius)
     }
 
     @Throws(Exception::class)
