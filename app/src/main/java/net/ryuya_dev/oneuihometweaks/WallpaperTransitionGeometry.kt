@@ -50,6 +50,48 @@ internal object WallpaperTransitionGeometry {
     internal const val IDENTITY_SCALE_EPSILON = 0.0005f
 
     /**
+     * `RemoteWallpaperAnim` リーシュ生成時（`onAnimationStart`）に確定した論理座標系を最優先に、
+     * 壁紙スケール計算用の有効領域を解決する。
+     *
+     * 実機 HWC 解析により、`RemoteWallpaperAnim` リーシュの座標系はアニメーション開始時の論理画面サイズ
+     * （横向きアプリから開始した場合は `3120x1440`、縦向きから開始した場合は `1440x3120`）で固定され、
+     * 途中で物理画面が縦向きへ回転完了してもそのリーシュが破棄されるまで同じ座標系を維持する。
+     * 開始時に捕捉した `target` 領域をリーシュ寿命の最後まで一貫して使うことで、
+     * 横向き Recents および横→縦クローズ全フレームでの左端 48px→33px→16px→7px 黒帯を 0px に解消する。
+     */
+    fun resolveTargetLeashBounds(
+        targetLeft: Int,
+        targetTop: Int,
+        targetRight: Int,
+        targetBottom: Int,
+        stockLeft: Int,
+        stockTop: Int,
+        stockRight: Int,
+        stockBottom: Int,
+        displayWidth: Int,
+        displayHeight: Int,
+    ): WallpaperBounds {
+        val targetWidth = targetRight - targetLeft
+        val targetHeight = targetBottom - targetTop
+        if (targetWidth > 0 && targetHeight > 0) {
+            return WallpaperBounds(0, 0, targetWidth, targetHeight)
+        }
+        val stockWidth = stockRight - stockLeft
+        val stockHeight = stockBottom - stockTop
+        if (stockWidth > 0 && stockHeight > 0) {
+            return WallpaperBounds(stockLeft, stockTop, stockRight, stockBottom)
+        }
+        return resolveActiveBounds(
+            stockLeft = stockLeft,
+            stockTop = stockTop,
+            stockRight = stockRight,
+            stockBottom = stockBottom,
+            displayWidth = displayWidth,
+            displayHeight = displayHeight,
+        )
+    }
+
+    /**
      * `RemoteWallpaperAnim` リーシュの自然物理座標系（回転前）に一致する有効領域を解決する。
      *
      * SurfaceFlinger の `RemoteWallpaperAnim` DisplayArea は `OneHanded` 配下にあり、

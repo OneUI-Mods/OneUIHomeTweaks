@@ -1,6 +1,7 @@
 package net.ryuya_dev.oneuihometweaks
 
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -134,6 +135,9 @@ internal class WallpaperResizeCachePolicy(
         /** フェード途中画像を除外するための最小不透明度。 */
         private const val MIN_OPAQUE_ALPHA: Int = 230
 
+        /** 引き伸ばし歪みと判定するアスペクト比乖離のしきい値。 */
+        internal const val MAX_ASPECT_RATIO_DISTORTION: Double = 1.25
+
         /**
          * 幅と高さからサーフェスの向き分類を返す。
          */
@@ -141,6 +145,55 @@ internal class WallpaperResizeCachePolicy(
             width < height -> WallpaperSurfaceOrientation.PORTRAIT
             width > height -> WallpaperSurfaceOrientation.LANDSCAPE
             else -> WallpaperSurfaceOrientation.SQUARE
+        }
+
+        /**
+         * 元領域と描画先領域のアスペクト比が大きく乖離し、そのまま描画すると縦横歪みが生じるかを判定する。
+         */
+        fun isAspectRatioDistorted(
+            srcWidth: Double,
+            srcHeight: Double,
+            dstWidth: Double,
+            dstHeight: Double,
+        ): Boolean {
+            if (
+                !srcWidth.isFinite() ||
+                !srcHeight.isFinite() ||
+                !dstWidth.isFinite() ||
+                !dstHeight.isFinite() ||
+                srcWidth <= 1.0 ||
+                srcHeight <= 1.0 ||
+                dstWidth <= 1.0 ||
+                dstHeight <= 1.0
+            ) {
+                return false
+            }
+            val srcAspect = srcWidth / srcHeight
+            val dstAspect = dstWidth / dstHeight
+            val ratio = max(srcAspect / dstAspect, dstAspect / srcAspect)
+            return ratio > MAX_ASPECT_RATIO_DISTORTION
+        }
+
+        /**
+         * 描画先領域がキャンバス全面を覆う壁紙描画かどうかを判定する（不透明度を問わない幾何判定）。
+         */
+        fun isFullScreenDestination(
+            canvasWidth: Int,
+            canvasHeight: Int,
+            dstLeft: Float,
+            dstTop: Float,
+            dstRight: Float,
+            dstBottom: Float,
+        ): Boolean {
+            if (canvasWidth <= 1 || canvasHeight <= 1) return false
+            val dstWidth = dstRight - dstLeft
+            val dstHeight = dstBottom - dstTop
+            if (dstWidth < canvasWidth * MIN_COVERAGE_RATIO || dstHeight < canvasHeight * MIN_COVERAGE_RATIO) {
+                return false
+            }
+            val maxOffsetX = canvasWidth * MAX_EDGE_OFFSET_RATIO
+            val maxOffsetY = canvasHeight * MAX_EDGE_OFFSET_RATIO
+            return abs(dstLeft) <= maxOffsetX && abs(dstTop) <= maxOffsetY
         }
 
         /**
@@ -158,16 +211,55 @@ internal class WallpaperResizeCachePolicy(
             dstBottom: Float,
             paintAlpha: Int,
         ): Boolean {
-            if (canvasWidth <= 1 || canvasHeight <= 1) return false
             if (paintAlpha < MIN_OPAQUE_ALPHA) return false
-            val dstWidth = dstRight - dstLeft
-            val dstHeight = dstBottom - dstTop
-            if (dstWidth < canvasWidth * MIN_COVERAGE_RATIO || dstHeight < canvasHeight * MIN_COVERAGE_RATIO) {
-                return false
+            return isFullScreenDestination(
+                canvasWidth = canvasWidth,
+                canvasHeight = canvasHeight,
+                dstLeft = dstLeft,
+                dstTop = dstTop,
+                dstRight = dstRight,
+                dstBottom = dstBottom,
+            )
+        }
+
+        /**
+         * ターゲット領域とアスペクト比が歪みなく一致するキャッシュ候補のみを選択する。
+         *
+         * 回転直後にアプリ本体が古い向きのビットマップを新しい向きのキャンバス全面へ
+         * 引き伸ばし描画しようとした際、新向きに一致する正常キャッシュへ差し替えるために使用する。
+         */
+        fun <T> selectAspectMatchingCandidate(
+            targetWidth: Int,
+            targetHeight: Int,
+            portrait: Pair<T, Pair<Int, Int>>?,
+            landscape: Pair<T, Pair<Int, Int>>?,
+            square: Pair<T, Pair<Int, Int>>?,
+        ): T? {
+            if (targetWidth <= 1 || targetHeight <= 1) return null
+            val slots = listOfNotNull(portrait, landscape, square)
+            if (slots.isEmpty()) return null
+
+            // 1. 寸法完全一致を最優先する。
+            for ((candidate, size) in slots) {
+                if (size.first == targetWidth && size.second == targetHeight) {
+                    return candidate
+                }
             }
-            val maxOffsetX = canvasWidth * MAX_EDGE_OFFSET_RATIO
-            val maxOffsetY = canvasHeight * MAX_EDGE_OFFSET_RATIO
-            return abs(dstLeft) <= maxOffsetX && abs(dstTop) <= maxOffsetY
+
+            // 2. アスペクト比歪みのないスロットを優先する。
+            for ((candidate, size) in slots) {
+                if (
+                    !isAspectRatioDistorted(
+                        srcWidth = size.first.toDouble(),
+                        srcHeight = size.second.toDouble(),
+                        dstWidth = targetWidth.toDouble(),
+                        dstHeight = targetHeight.toDouble(),
+                    )
+                ) {
+                    return candidate
+                }
+            }
+            return null
         }
 
         /**
@@ -228,25 +320,46 @@ internal class WallpaperResizeCachePolicy(
             srcHeight: Int,
             dstWidth: Int,
             dstHeight: Int,
+        ): WallpaperCropSourceRect = computeCenterCropSrcRect(
+            srcLeft = 0,
+            srcTop = 0,
+            srcRight = srcWidth,
+            srcBottom = srcHeight,
+            dstWidth = dstWidth,
+            dstHeight = dstHeight,
+        )
+
+        /**
+         * 指定された元矩形の内側から、アスペクト比を維持した CenterCrop 切り出し矩形を計算する。
+         */
+        fun computeCenterCropSrcRect(
+            srcLeft: Int,
+            srcTop: Int,
+            srcRight: Int,
+            srcBottom: Int,
+            dstWidth: Int,
+            dstHeight: Int,
         ): WallpaperCropSourceRect {
+            val srcWidth = srcRight - srcLeft
+            val srcHeight = srcBottom - srcTop
             if (srcWidth <= 0 || srcHeight <= 0) {
                 return WallpaperCropSourceRect(0, 0, 0, 0)
             }
             if (dstWidth <= 0 || dstHeight <= 0 || (srcWidth == dstWidth && srcHeight == dstHeight)) {
-                return WallpaperCropSourceRect(0, 0, srcWidth, srcHeight)
+                return WallpaperCropSourceRect(srcLeft, srcTop, srcRight, srcBottom)
             }
             val srcAspect = srcWidth.toDouble() / srcHeight.toDouble()
             val dstAspect = dstWidth.toDouble() / dstHeight.toDouble()
             return if (srcAspect > dstAspect) {
                 // 元画像の方が横長のため、左右を均等にトリミングする。
                 val cropWidth = (srcHeight * dstAspect).roundToInt().coerceIn(1, srcWidth)
-                val left = ((srcWidth - cropWidth) / 2).coerceIn(0, srcWidth - cropWidth)
-                WallpaperCropSourceRect(left, 0, left + cropWidth, srcHeight)
+                val left = srcLeft + ((srcWidth - cropWidth) / 2).coerceIn(0, srcWidth - cropWidth)
+                WallpaperCropSourceRect(left, srcTop, left + cropWidth, srcBottom)
             } else {
                 // 元画像の方が縦長のため、上下を均等にトリミングする。
                 val cropHeight = (srcWidth / dstAspect).roundToInt().coerceIn(1, srcHeight)
-                val top = ((srcHeight - cropHeight) / 2).coerceIn(0, srcHeight - cropHeight)
-                WallpaperCropSourceRect(0, top, srcWidth, top + cropHeight)
+                val top = srcTop + ((srcHeight - cropHeight) / 2).coerceIn(0, srcHeight - cropHeight)
+                WallpaperCropSourceRect(srcLeft, top, srcRight, top + cropHeight)
             }
         }
     }

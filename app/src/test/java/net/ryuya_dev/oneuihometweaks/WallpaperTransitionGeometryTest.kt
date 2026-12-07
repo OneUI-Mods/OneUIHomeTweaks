@@ -207,4 +207,63 @@ class WallpaperTransitionGeometryTest {
         )
         assertEquals(WallpaperBounds(0, 0, 1440, 3120), rot0)
     }
+
+    @Test
+    fun targetLeashBoundsLocksAnimationStartCoordinateSpaceAcrossRotation() {
+        // onAnimationStart 時点で横向き (3120x1440) にロックされたリーシュは、
+        // アニメーション途中で物理画面が縦向き (1440x3120) へ回転完了しても 3120x1440 ピボットを維持する。
+        val landscapeTarget = WallpaperTransitionGeometry.resolveTargetLeashBounds(
+            targetLeft = 0,
+            targetTop = 0,
+            targetRight = 3120,
+            targetBottom = 1440,
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 1440,
+            stockBottom = 3120,
+            displayWidth = 1440,
+            displayHeight = 3120,
+        )
+        assertEquals(WallpaperBounds(0, 0, 3120, 1440), landscapeTarget)
+
+        // ピボットが (1560, 720) となるため、scale=1.4 でも 1440 軸側に 48px の左端黒帯が出ない。
+        // 1440 * 1.4 - 288 = 1728 >= 1440, 3120 * 1.4 - 624 = 3744 >= 3120
+        val transform14 = WallpaperTransitionGeometry.computeScaleTransform(1.4f, landscapeTarget)
+        assertEquals(-624f, transform14.translateX, 1e-3f)
+        assertEquals(-288f, transform14.translateY, 1e-3f)
+        assertTrue(transform14.translateX <= 0f)
+        assertTrue(3120f * transform14.scale + transform14.translateX >= 3120f)
+        assertTrue(transform14.translateY <= 0f)
+        assertTrue(1440f * transform14.scale + transform14.translateY >= 1440f)
+
+        // ターゲット領域が未取得 (0x0) の場合は、横向き stockBounds (3120x1440) を優先維持する。
+        val stockFallback = WallpaperTransitionGeometry.resolveTargetLeashBounds(
+            targetLeft = 0,
+            targetTop = 0,
+            targetRight = 0,
+            targetBottom = 0,
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 3120,
+            stockBottom = 1440,
+            displayWidth = 1440,
+            displayHeight = 3120,
+        )
+        assertEquals(WallpaperBounds(0, 0, 3120, 1440), stockFallback)
+
+        // stockBounds も空 (0x0) の場合のみ現在ディスプレイサイズへフォールバックする。
+        val displayFallback = WallpaperTransitionGeometry.resolveTargetLeashBounds(
+            targetLeft = 0,
+            targetTop = 0,
+            targetRight = 0,
+            targetBottom = 0,
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 0,
+            stockBottom = 0,
+            displayWidth = 1440,
+            displayHeight = 3120,
+        )
+        assertEquals(WallpaperBounds(0, 0, 1440, 3120), displayFallback)
+    }
 }

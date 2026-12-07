@@ -185,4 +185,87 @@ class WallpaperResizeCachePolicyTest {
             ),
         )
     }
+
+    @Test
+    fun aspectRatioDistortionDetects469xStretchAndAllowsMatchedOrientations() {
+        // 縦画像 (1440x3120) を横キャンバス (3120x1440) へそのまま引き伸ばす 4.69 倍歪みを検出する。
+        assertTrue(
+            WallpaperResizeCachePolicy.isAspectRatioDistorted(
+                srcWidth = 1440.0,
+                srcHeight = 3120.0,
+                dstWidth = 3120.0,
+                dstHeight = 1440.0,
+            ),
+        )
+        // 横画像 (3120x1440) を縦キャンバス (1440x3120) へ引き伸ばす逆方向の歪みも検出する。
+        assertTrue(
+            WallpaperResizeCachePolicy.isAspectRatioDistorted(
+                srcWidth = 3120.0,
+                srcHeight = 1440.0,
+                dstWidth = 1440.0,
+                dstHeight = 3120.0,
+            ),
+        )
+        // 同一向き・軽微な比率差は歪みとみなさない。
+        assertFalse(
+            WallpaperResizeCachePolicy.isAspectRatioDistorted(
+                srcWidth = 1440.0,
+                srcHeight = 3120.0,
+                dstWidth = 1440.0,
+                dstHeight = 3120.0,
+            ),
+        )
+        assertFalse(
+            WallpaperResizeCachePolicy.isAspectRatioDistorted(
+                srcWidth = 1080.0,
+                srcHeight = 2340.0,
+                dstWidth = 1440.0,
+                dstHeight = 3120.0,
+            ),
+        )
+    }
+
+    @Test
+    fun aspectMatchingCandidateNeverReturnsWrongOrientationCache() {
+        val portrait = "portrait" to (1440 to 3120)
+        val landscape = "landscape" to (3120 to 1440)
+
+        // 横向きキャンバスには横向きキャッシュのみを返し、無ければ null を返す。
+        assertEquals(
+            "landscape",
+            WallpaperResizeCachePolicy.selectAspectMatchingCandidate(
+                targetWidth = 3120,
+                targetHeight = 1440,
+                portrait = portrait,
+                landscape = landscape,
+                square = null,
+            ),
+        )
+        assertNull(
+            WallpaperResizeCachePolicy.selectAspectMatchingCandidate(
+                targetWidth = 3120,
+                targetHeight = 1440,
+                portrait = portrait,
+                landscape = null,
+                square = null,
+            ),
+        )
+    }
+
+    @Test
+    fun subRectCenterCropStaysInsideOriginalSrcRect() {
+        val crop = WallpaperResizeCachePolicy.computeCenterCropSrcRect(
+            srcLeft = 100,
+            srcTop = 200,
+            srcRight = 1100,
+            srcBottom = 2200,
+            dstWidth = 2000,
+            dstHeight = 1000,
+        )
+        // src = 1000x2000, dstAspect = 2.0 -> cropHeight = 500, top = 200 + (2000 - 500)/2 = 950
+        assertEquals(100, crop.left)
+        assertEquals(1100, crop.right)
+        assertEquals(950, crop.top)
+        assertEquals(1450, crop.bottom)
+    }
 }

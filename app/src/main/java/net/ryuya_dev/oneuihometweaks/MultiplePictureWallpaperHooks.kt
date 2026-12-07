@@ -18,6 +18,7 @@ import android.view.SurfaceHolder
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.util.IdentityHashMap
+import kotlin.math.roundToInt
 
 /**
  * `MultiplePictureWallpaper`（`jp.kamesan.android.multiple_picture_wallpaper_2`）の
@@ -47,6 +48,7 @@ internal object MultiplePictureWallpaperHooks {
 
     @Volatile private var started = false
     @Volatile private var lastFallbackLogMs = 0L
+    @Volatile private var lastStretchFixLogMs = 0L
 
     private data class CachedWallpaper(
         val bitmap: Bitmap,
@@ -62,6 +64,17 @@ internal object MultiplePictureWallpaperHooks {
 
         fun updateCacheIfChanged(canvasWidth: Int, canvasHeight: Int, source: Bitmap) {
             if (source.isRecycled || source.width <= 1 || source.height <= 1) return
+            // キャンバスとアスペクト比が大きく乖離した古い向きのビットマップでキャッシュを汚染しない。
+            if (
+                WallpaperResizeCachePolicy.isAspectRatioDistorted(
+                    srcWidth = source.width.toDouble(),
+                    srcHeight = source.height.toDouble(),
+                    dstWidth = canvasWidth.toDouble(),
+                    dstHeight = canvasHeight.toDouble(),
+                )
+            ) {
+                return
+            }
             val orientation = WallpaperResizeCachePolicy.classifyOrientation(canvasWidth, canvasHeight)
             val newKey = WallpaperBitmapKey(
                 identityHash = System.identityHashCode(source),
@@ -86,6 +99,21 @@ internal object MultiplePictureWallpaperHooks {
                 WallpaperSurfaceOrientation.SQUARE -> square = entry
             }
             latestOrientation = orientation
+        }
+
+        fun selectAspectMatchingBitmap(targetWidth: Int, targetHeight: Int): Bitmap? {
+            fun validPair(entry: CachedWallpaper?): Pair<Bitmap, Pair<Int, Int>>? {
+                val bmp = entry?.bitmap ?: return null
+                if (bmp.isRecycled || bmp.width <= 1 || bmp.height <= 1) return null
+                return bmp to (bmp.width to bmp.height)
+            }
+            return WallpaperResizeCachePolicy.selectAspectMatchingCandidate(
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+                portrait = validPair(portrait),
+                landscape = validPair(landscape),
+                square = validPair(square),
+            )
         }
 
         fun selectFallbackBitmap(targetWidth: Int, targetHeight: Int): Bitmap? {
@@ -126,6 +154,7 @@ internal object MultiplePictureWallpaperHooks {
         var drewBitmap: Boolean = false
         var drewColor: Boolean = false
         var injectingFallback: Boolean = false
+        var correctedDistortion: Boolean = false
         var capturedSource: Bitmap? = null
     }
 
@@ -343,6 +372,19 @@ internal object MultiplePictureWallpaperHooks {
             val bmp = param.args[0] as? Bitmap ?: return@hookOptionalMethod
             val dst = param.args[2] as? Rect ?: return@hookOptionalMethod
             if (bmp.isRecycled || bmp.width <= 1 || bmp.height <= 1) return@hookOptionalMethod
+            if (
+                interceptStretchedDraw(
+                    frame = frame,
+                    param = param,
+                    bitmap = bmp,
+                    dstLeft = dst.left.toFloat(),
+                    dstTop = dst.top.toFloat(),
+                    dstRight = dst.right.toFloat(),
+                    dstBottom = dst.bottom.toFloat(),
+                )
+            ) {
+                return@hookOptionalMethod
+            }
             val paint = param.args[3] as? Paint
             recordBitmapDraw(
                 frame = frame,
@@ -368,6 +410,19 @@ internal object MultiplePictureWallpaperHooks {
             val bmp = param.args[0] as? Bitmap ?: return@hookOptionalMethod
             val dst = param.args[2] as? RectF ?: return@hookOptionalMethod
             if (bmp.isRecycled || bmp.width <= 1 || bmp.height <= 1) return@hookOptionalMethod
+            if (
+                interceptStretchedDraw(
+                    frame = frame,
+                    param = param,
+                    bitmap = bmp,
+                    dstLeft = dst.left,
+                    dstTop = dst.top,
+                    dstRight = dst.right,
+                    dstBottom = dst.bottom,
+                )
+            ) {
+                return@hookOptionalMethod
+            }
             val paint = param.args[3] as? Paint
             recordBitmapDraw(
                 frame = frame,
@@ -427,6 +482,93 @@ internal object MultiplePictureWallpaperHooks {
         )
     }
 
+    /**
+     * 回転直後にアプリ本体が古い向きのビットマップを新向きのキャンバス全面へアスペクト比無視で
+     * 引き伸ばし描画しようとした場合、正常向きのキャッシュ壁紙または CenterCrop 元矩形へ差し替える。
+     *
+     * アプリ側が再利用している `src` の `Rect` インスタンス自体は絶対に破壊せず、常に新しい `Rect` を渡す。
+     */
+    private fun interceptStretchedDraw(
+        frame: ActiveFrame,
+        param: ModernHook.Param,
+        bitmap: Bitmap,
+        dstLeft: Float,
+        dstTop: Float,
+        dstRight: Float,
+        dstBottom: Float,
+    ): Boolean {
+        if (
+            !WallpaperResizeCachePolicy.isFullScreenDestination(
+                canvasWidth = frame.width,
+                canvasHeight = frame.height,
+                dstLeft = dstLeft,
+                dstTop = dstTop,
+                dstRight = dstRight,
+                dstBottom = dstBottom,
+            )
+        ) {
+            return false
+        }
+        val dstWidth = (dstRight - dstLeft).toDouble()
+        val dstHeight = (dstBottom - dstTop).toDouble()
+        val rawSrc = param.args[1] as? Rect
+        val srcLeft = rawSrc?.left?.coerceIn(0, bitmap.width) ?: 0
+        val srcTop = rawSrc?.top?.coerceIn(0, bitmap.height) ?: 0
+        val srcRight = rawSrc?.right?.coerceIn(srcLeft, bitmap.width) ?: bitmap.width
+        val srcBottom = rawSrc?.bottom?.coerceIn(srcTop, bitmap.height) ?: bitmap.height
+        val srcWidth = srcRight - srcLeft
+        val srcHeight = srcBottom - srcTop
+        if (
+            !WallpaperResizeCachePolicy.isAspectRatioDistorted(
+                srcWidth = srcWidth.toDouble(),
+                srcHeight = srcHeight.toDouble(),
+                dstWidth = dstWidth,
+                dstHeight = dstHeight,
+            )
+        ) {
+            return false
+        }
+
+        val dstWidthInt = dstWidth.roundToInt().coerceAtLeast(1)
+        val dstHeightInt = dstHeight.roundToInt().coerceAtLeast(1)
+        val cleanCached = synchronized(frame.state) {
+            frame.state.selectAspectMatchingBitmap(dstWidthInt, dstHeightInt)
+        }
+        val mode: String
+        if (cleanCached != null && !cleanCached.isRecycled && cleanCached.width > 1 && cleanCached.height > 1) {
+            val crop = WallpaperResizeCachePolicy.computeCenterCropSrcRect(
+                srcWidth = cleanCached.width,
+                srcHeight = cleanCached.height,
+                dstWidth = dstWidthInt,
+                dstHeight = dstHeightInt,
+            )
+            param.args[0] = cleanCached
+            param.args[1] = Rect(crop.left, crop.top, crop.right, crop.bottom)
+            mode = "cache"
+        } else {
+            val crop = WallpaperResizeCachePolicy.computeCenterCropSrcRect(
+                srcLeft = srcLeft,
+                srcTop = srcTop,
+                srcRight = srcRight,
+                srcBottom = srcBottom,
+                dstWidth = dstWidthInt,
+                dstHeight = dstHeightInt,
+            )
+            param.args[1] = Rect(crop.left, crop.top, crop.right, crop.bottom)
+            mode = "crop"
+        }
+
+        frame.drewBitmap = true
+        frame.correctedDistortion = true
+        if (frame.nowMs - lastStretchFixLogMs >= FALLBACK_LOG_INTERVAL_MS) {
+            lastStretchFixLogMs = frame.nowMs
+            HookEntry.log(
+                "MPW_STRETCH_FIX src=${srcWidth}x${srcHeight} dst=${dstWidthInt}x${dstHeightInt} mode=$mode",
+            )
+        }
+        return true
+    }
+
     private fun recordBitmapDraw(
         frame: ActiveFrame,
         bitmap: Bitmap,
@@ -455,6 +597,8 @@ internal object MultiplePictureWallpaperHooks {
     private fun finishObservedFrame(frame: ActiveFrame) {
         val state = frame.state
         if (frame.drewBitmap) {
+            // 歪みを応急補正したフレームでは再デコード完了扱いにせず、キャッシュも更新しない。
+            if (frame.correctedDistortion) return
             val captured = frame.capturedSource
             synchronized(state) {
                 state.policy.onRealBitmapDrawn(frame.width, frame.height)

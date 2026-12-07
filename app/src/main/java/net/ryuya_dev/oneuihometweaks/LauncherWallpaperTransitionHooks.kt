@@ -20,8 +20,11 @@ import android.view.SurfaceControl
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
+import net.ryuya_dev.oneuihometweaks.compat.compatibleField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
+import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.WeakHashMap
 
 /**
  * One UI Home の `WallpaperAnimator` を最適化し、横向きアプリを閉じた際の壁紙崩れと
@@ -38,9 +41,13 @@ import java.lang.reflect.Method
  */
 internal object LauncherWallpaperTransitionHooks {
     private const val WALLPAPER_ANIMATOR = "com.honeyspace.transition.anim.WallpaperAnimator"
+    private const val WALLPAPER_ANIMATOR_RUNNER =
+        "com.honeyspace.transition.anim.WallpaperAnimator\$startWallpaperAnimationIfNeeded\$1"
     private const val SURFACE_TRANSACTION = "com.honeyspace.transition.utils.SurfaceTransaction"
     private const val WINDOW_MANAGER_WRAPPER = "com.android.systemui.shared.launcher.WindowManagerWrapper"
     private const val REMOTE_RUNNER = "android.view.IRemoteAnimationRunner"
+    private const val REMOTE_ANIMATION_TARGET = "android.view.RemoteAnimationTarget"
+    private const val REMOTE_ANIMATION_CALLBACK = "android.view.IRemoteAnimationFinishedCallback"
     private const val COMPLETABLE_DEFERRED = "kotlinx.coroutines.CompletableDeferred"
 
     fun install(app: Application, loader: ClassLoader) {
@@ -124,6 +131,11 @@ internal object LauncherWallpaperTransitionHooks {
         val mainLooper = Looper.getMainLooper()
         val mainScratchPoint = Point()
         val installed = mutableListOf<ModernHook.Handle>()
+        val targetBoundsLock = Any()
+        val targetBoundsByLeash = WeakHashMap<SurfaceControl, WallpaperBounds>()
+        val loggedScaleLeashes = WeakHashMap<SurfaceControl, Boolean>()
+        val hookedRunnerClasses = HashSet<Class<*>>()
+        val targetAccess = resolveRemoteTargetAccess(loader)
 
         fun readCurrentDisplayMetrics(out: Point): Int? {
             val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY) ?: return null
@@ -143,6 +155,65 @@ internal object LauncherWallpaperTransitionHooks {
             return rotation
         }
 
+        fun hookRunnerOnAnimationStart(runnerClass: Class<*>) {
+            val access = targetAccess ?: return
+            synchronized(targetBoundsLock) {
+                if (!hookedRunnerClasses.add(runnerClass)) return
+            }
+            val onAnimationStart = runnerClass.declaredMethods.firstOrNull { method ->
+                method.name == "onAnimationStart" && method.parameterTypes.size >= 4
+            }
+            if (onAnimationStart == null) {
+                HookEntry.log("LAUNCHER_WALLPAPER_RUNNER_WARN missing onAnimationStart in ${runnerClass.name}")
+                return
+            }
+            onAnimationStart.isAccessible = true
+            val handle = ModernHook.aroundMethod(onAnimationStart) { chain ->
+                runCatching {
+                    val wallpapers = chain.args.getOrNull(2) as? Array<*>
+                    val target = wallpapers?.firstOrNull()
+                    if (target != null) {
+                        val leash = runCatching { access.leashField.get(target) as? SurfaceControl }.getOrNull()
+                        val screen = runCatching { access.screenSpaceBoundsField?.get(target) as? Rect }.getOrNull()
+                        val local = runCatching { access.localBoundsField?.get(target) as? Rect }.getOrNull()
+                        val source = runCatching { access.sourceContainerBoundsField?.get(target) as? Rect }.getOrNull()
+                        val startBounds = runCatching { access.startBoundsField?.get(target) as? Rect }.getOrNull()
+                        val chosen = listOfNotNull(screen, local, source, startBounds)
+                            .firstOrNull { it.width() > 0 && it.height() > 0 }
+                        val startDisplay = Point()
+                        val startRotation = readCurrentDisplayMetrics(startDisplay)
+                        val resolvedBounds = when {
+                            chosen != null -> WallpaperBounds(0, 0, chosen.width(), chosen.height())
+                            startRotation != null && startDisplay.x > 0 && startDisplay.y > 0 ->
+                                WallpaperBounds(0, 0, startDisplay.x, startDisplay.y)
+                            else -> null
+                        }
+                        if (leash != null && leash.isValid && resolvedBounds != null) {
+                            synchronized(targetBoundsLock) {
+                                targetBoundsByLeash[leash] = resolvedBounds
+                            }
+                        }
+                        HookEntry.log(
+                            "LAUNCHER_WALLPAPER_TARGET_BOUNDS leashValid=${leash?.isValid == true} " +
+                                "resolved=${resolvedBounds?.width}x${resolvedBounds?.height} " +
+                                "display=${startDisplay.x}x${startDisplay.y} rot=$startRotation",
+                        )
+                    } else {
+                        HookEntry.log("LAUNCHER_WALLPAPER_TARGET_BOUNDS empty wallpapers=${wallpapers?.size}")
+                    }
+                }.onFailure { error ->
+                    HookEntry.log("LAUNCHER_WALLPAPER_TARGET_BOUNDS_ERR ${error.javaClass.simpleName}: ${error.message}")
+                }
+                chain.proceed()
+            }
+            synchronized(targetBoundsLock) {
+                installed += handle
+            }
+            HookEntry.log(
+                "LAUNCHER_WALLPAPER_RUNNER_HOOKED class=${runnerClass.name} params=${onAnimationStart.parameterTypes.size}",
+            )
+        }
+
         fun applyTransform(surface: SurfaceControl, transform: WallpaperTransform, useVsync: Boolean) {
             if (!surface.isValid) return
             val vsyncId = if (useVsync && vsyncBridge != null) {
@@ -160,6 +231,39 @@ internal object LauncherWallpaperTransitionHooks {
         }
 
         try {
+            // WindowManagerService から届く RemoteAnimationTarget の真の座標系（screenSpaceBounds）を捕捉する。
+            runCatching {
+                val stockRunnerClass = DexSymbols.findClass(WALLPAPER_ANIMATOR_RUNNER, false, loader)
+                hookRunnerOnAnimationStart(stockRunnerClass)
+            }.onFailure { error ->
+                HookEntry.log("LAUNCHER_WALLPAPER_RUNNER_DIRECT_WARN ${error.javaClass.simpleName}: ${error.message}")
+            }
+            runCatching {
+                val wrapperClass = DexSymbols.findClass(WINDOW_MANAGER_WRAPPER, false, loader)
+                val startWallpaperAnim = wrapperClass.declaredMethods.firstOrNull { method ->
+                    method.name == "startWallpaperAnimation" && method.parameterTypes.isNotEmpty()
+                }
+                if (startWallpaperAnim != null) {
+                    startWallpaperAnim.isAccessible = true
+                    val handle = ModernHook.hookMethod(
+                        startWallpaperAnim,
+                        object : ModernHook.Callback() {
+                            override fun beforeHookedMethod(param: ModernHook.Param) {
+                                val runner = param.args.getOrNull(0) ?: return
+                                hookRunnerOnAnimationStart(runner.javaClass)
+                            }
+                        },
+                    )
+                    synchronized(targetBoundsLock) {
+                        installed += handle
+                    }
+                } else {
+                    HookEntry.log("LAUNCHER_WALLPAPER_WRAPPER_WARN startWallpaperAnimation not found")
+                }
+            }.onFailure { error ->
+                HookEntry.log("LAUNCHER_WALLPAPER_WRAPPER_WARN ${error.javaClass.simpleName}: ${error.message}")
+            }
+
             // 毎フレームの壁紙スケール適用を同期化・ゼロアロケーション化し、回転後のピボットを補正する。
             installed += ModernHook.aroundMethod(setWallpaperScale) { chain ->
                 val owner = chain.thisObject ?: return@aroundMethod chain.proceed()
@@ -171,17 +275,30 @@ internal object LauncherWallpaperTransitionHooks {
                 val onMain = Looper.myLooper() === mainLooper
                 val sizeScratch = if (onMain) mainScratchPoint else Point()
                 val rotation = readCurrentDisplayMetrics(sizeScratch)
-                // RemoteWallpaperAnim リーシュは論理回転中もディスプレイの自然物理座標系で合成されるため、
-                // 回転前の自然サイズを基準にピボットを計算して横向きクローズ時の左端黒帯を防ぐ。
-                val activeBounds = WallpaperTransitionGeometry.resolveNaturalLeashBounds(
+                val targetBounds = synchronized(targetBoundsLock) { targetBoundsByLeash[surface] }
+                // onAnimationStart 時点で捕捉したリーシュ座標系（横向きなら 3120x1440）を
+                // そのリーシュが破棄されるまで一貫して使用し、回転中・回転後の左端黒帯を 0px に保つ。
+                val activeBounds = WallpaperTransitionGeometry.resolveTargetLeashBounds(
+                    targetLeft = targetBounds?.left ?: 0,
+                    targetTop = targetBounds?.top ?: 0,
+                    targetRight = targetBounds?.right ?: 0,
+                    targetBottom = targetBounds?.bottom ?: 0,
                     stockLeft = stockBounds.left,
                     stockTop = stockBounds.top,
                     stockRight = stockBounds.right,
                     stockBottom = stockBounds.bottom,
                     displayWidth = if (rotation != null) sizeScratch.x else 0,
                     displayHeight = if (rotation != null) sizeScratch.y else 0,
-                    displayRotation = rotation ?: Surface.ROTATION_0,
                 )
+                val firstForLeash = synchronized(targetBoundsLock) {
+                    loggedScaleLeashes.put(surface, true) == null
+                }
+                if (firstForLeash) {
+                    HookEntry.log(
+                        "LAUNCHER_WALLPAPER_SCALE_BOUNDS target=$targetBounds stock=$stockBounds " +
+                            "display=${sizeScratch.x}x${sizeScratch.y} rot=$rotation active=${activeBounds.width}x${activeBounds.height}",
+                    )
+                }
                 val transform = WallpaperTransitionGeometry.computeScaleTransform(scale, activeBounds)
                 val tracing = Trace.isEnabled()
                 if (tracing) Trace.beginSection("OneUI wallpaper sync scale")
@@ -193,20 +310,33 @@ internal object LauncherWallpaperTransitionHooks {
                 null
             }
 
-            // 固定回転 Recents スナップショット用の切り出し矩形を現在ディスプレイ座標系に正規化する。
+            // 固定回転 Recents スナップショット用の切り出し矩形を現在リーシュ／ディスプレイ座標系に正規化する。
             installed += ModernHook.aroundMethod(calculateCurrentRectF) { chain ->
+                val owner = chain.thisObject
                 val stockBounds = chain.args[0] as? Rect ?: return@aroundMethod chain.proceed()
                 val scale = chain.args[1] as? Float ?: return@aroundMethod chain.proceed()
+                val surface = if (owner != null) {
+                    runCatching { surfaceField.get(owner) as? SurfaceControl }.getOrNull()
+                } else {
+                    null
+                }
+                val targetBounds = if (surface != null) {
+                    synchronized(targetBoundsLock) { targetBoundsByLeash[surface] }
+                } else {
+                    null
+                }
                 val onMain = Looper.myLooper() === mainLooper
                 val sizeScratch = if (onMain) mainScratchPoint else Point()
                 val hasDisplaySize = readCurrentDisplayMetrics(sizeScratch) != null
+                val effectiveW = targetBounds?.width ?: if (hasDisplaySize) sizeScratch.x else 0
+                val effectiveH = targetBounds?.height ?: if (hasDisplaySize) sizeScratch.y else 0
                 val crop = WallpaperTransitionGeometry.computeCurrentCropRect(
                     stockLeft = stockBounds.left,
                     stockTop = stockBounds.top,
                     stockRight = stockBounds.right,
                     stockBottom = stockBounds.bottom,
-                    displayWidth = if (hasDisplaySize) sizeScratch.x else 0,
-                    displayHeight = if (hasDisplaySize) sizeScratch.y else 0,
+                    displayWidth = effectiveW,
+                    displayHeight = effectiveH,
                     scale = scale,
                 )
                 RectF(crop.left, crop.top, crop.right, crop.bottom)
@@ -243,6 +373,11 @@ internal object LauncherWallpaperTransitionHooks {
                         destroyContract.resultField.set(owner, null)
                         capturedSurface = surfaceField.get(owner) as? SurfaceControl
                         surfaceField.set(owner, null)
+                    }
+                    if (capturedSurface != null) {
+                        synchronized(targetBoundsLock) {
+                            targetBoundsByLeash.remove(capturedSurface)
+                        }
                     }
                     if (capturedSurface != null && capturedSurface.isValid && !isOpenField.getBoolean(owner)) {
                         applyTransform(
@@ -289,10 +424,49 @@ internal object LauncherWallpaperTransitionHooks {
 
         // ホットリロード世代交代時に未処理の解放タスクを完了させたうえで安全にクリーンアップする。
         ModernHook.onGenerationRetired {
+            synchronized(targetBoundsLock) {
+                targetBoundsByLeash.clear()
+                loggedScaleLeashes.clear()
+                hookedRunnerClasses.clear()
+            }
             frames.close()
             destroyThread?.quitSafely()
         }
     }
+
+    private class RemoteTargetAccess(
+        val leashField: Field,
+        val screenSpaceBoundsField: Field?,
+        val localBoundsField: Field?,
+        val sourceContainerBoundsField: Field?,
+        val startBoundsField: Field?,
+    )
+
+    private fun resolveRemoteTargetAccess(loader: ClassLoader): RemoteTargetAccess? = runCatching {
+        val targetClass = DexSymbols.findClass(REMOTE_ANIMATION_TARGET, false, loader)
+        val leashField = targetClass.compatibleField("leash").apply { isAccessible = true }
+        val screenSpaceBoundsField = runCatching {
+            targetClass.compatibleField("screenSpaceBounds").apply { isAccessible = true }
+        }.getOrNull()
+        val localBoundsField = runCatching {
+            targetClass.compatibleField("localBounds").apply { isAccessible = true }
+        }.getOrNull()
+        val sourceContainerBoundsField = runCatching {
+            targetClass.compatibleField("sourceContainerBounds").apply { isAccessible = true }
+        }.getOrNull()
+        val startBoundsField = runCatching {
+            targetClass.compatibleField("startBounds").apply { isAccessible = true }
+        }.getOrNull()
+        RemoteTargetAccess(
+            leashField = leashField,
+            screenSpaceBoundsField = screenSpaceBoundsField,
+            localBoundsField = localBoundsField,
+            sourceContainerBoundsField = sourceContainerBoundsField,
+            startBoundsField = startBoundsField,
+        )
+    }.onFailure { error ->
+        HookEntry.log("LAUNCHER_WALLPAPER_TARGET_ACCESS_WARN ${error.javaClass.simpleName}: ${error.message}")
+    }.getOrNull()
 
     private class VsyncBridge(
         private val readVsyncId: Method,

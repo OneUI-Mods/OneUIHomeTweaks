@@ -1,5 +1,8 @@
 package net.ryuya_dev.oneuihometweaks
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.graphics.BlendMode
 import android.graphics.Canvas
@@ -10,11 +13,14 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.SurfaceControl
 import android.view.SurfaceControl.Transaction
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver.OnPreDrawListener
+import android.view.animation.PathInterpolator
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
@@ -25,6 +31,7 @@ import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.List
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -57,6 +64,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     private val mode: Method
     private val playerBasis: Method
     private val releaseCheck: Method
+    private val onSafeToRelease: Method
     private val updater: Field
     private val player: Field
     private val transaction: Constructor<*>
@@ -71,6 +79,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     private val schedule: Method
     private val rawTransaction: Field
     private val relativeLayer: Method
+    private val rawCornerRadius: Method
     private val drawHook: ModernHook.Handle
     private var root: View? = null
     private var scene: View? = null
@@ -106,6 +115,13 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     private val relativeValues = FloatArray(9)
     private val geometryWorkspace = RecentsLiveGeometry.Workspace()
     private val lastFrameKey = RecentsLiveFrameKey()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lastLeashValues = FloatArray(9)
+    private val lastCropRect = Rect()
+    private var lastCornerRadius: Float = 0f
+    private var lastDrawnValid: Boolean = false
+    private var returningToApp: Boolean = false
+    private var returnAnimator: ValueAnimator? = null
     private var updating: Boolean = false
     private var logged: Boolean = false
     private var visualSuspended: Boolean = false
@@ -116,6 +132,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     private val preDraw: OnPreDrawListener = OnPreDrawListener { this.validateScene() }
 
     private fun validateScene(): Boolean {
+        if (returningToApp) return true
         try {
             if (root == null) return true
             if (
@@ -159,6 +176,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         setAlpha.invoke(props, 0f)
         schedule.invoke(syncApplier, tx)
         visualSuspended = true
+        lastDrawnValid = false
         lastFrameKey.reset()
         HookEntry.log(reason)
     }
@@ -228,15 +246,14 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         recent = targets.compatibleMethod("getRecentTarget")
         apps = targets.compatibleMethod("getApps")
         mode = targets.compatibleMethod("getTargetMode")
-        releaseCheck =
-            targets.compatibleMethod(
-                "addReleaseCheck",
-                DexSymbols.findClass(
-                    "com.honeyspace.sdk.transition.TransitionTargets\$ReleaseCheck",
-                    false,
-                    loader,
-                ),
+        val releaseCheckType =
+            DexSymbols.findClass(
+                "com.honeyspace.sdk.transition.TransitionTargets\$ReleaseCheck",
+                false,
+                loader,
             )
+        releaseCheck = targets.compatibleMethod("addReleaseCheck", releaseCheckType)
+        onSafeToRelease = releaseCheckType.compatibleMethod("addOnSafeToReleaseCallback", Runnable::class.java)
         playerBasis =
             DexSymbols.findClass("com.honeyspace.transition.anim.floating.Player", false, loader)
                 .compatibleMethod("getHomeToWindowMatrix")
@@ -275,6 +292,14 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
                     SurfaceControl::class.java,
                     SurfaceControl::class.java,
                     Int::class.javaPrimitiveType,
+                )
+        rawCornerRadius =
+            Transaction::class
+                .java
+                .compatibleMethod(
+                    "setCornerRadius",
+                    SurfaceControl::class.java,
+                    Float::class.javaPrimitiveType,
                 )
         val applierType =
             DexSymbols.findClass(
@@ -550,15 +575,20 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         val tx = transaction.newInstance()
         val props = forSurface.invoke(tx, appLeash)
         leashMatrix.setConcat(viewportToLeash, output)
+        val radiusPx = (rr[0] / contentScale).toFloat()
         setMatrix.invoke(props, leashMatrix)
         setCrop.invoke(props, sourceCropRect)
-        setRadius.invoke(props, (rr[0] / contentScale).toFloat())
+        setRadius.invoke(props, radiusPx)
         setAlpha.invoke(props, 1f)
         show.invoke(props)
         val raw: Transaction? = rawTransaction.get(getTransaction.invoke(tx)) as Transaction?
         relativeLayer.invoke(raw, appLeash, recentsLeash, -1)
         blur.apply(raw!!)
         schedule.invoke(syncApplier, tx)
+        leashMatrix.getValues(lastLeashValues)
+        lastCropRect.set(sourceCropRect)
+        lastCornerRadius = radiusPx
+        lastDrawnValid = true
         lastFrameKey.update(
             outputValues,
             boundRect.left,
@@ -578,7 +608,157 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         return RecentsLiveSurface.Draw.LIVE
     }
 
-    fun clear(immediate: Boolean = false) {
+    /**
+     * 現在ライブ表示中のアプリリーシュを、再起動を挟まずそのままフルスクリーンへ拡大復帰可能かを判定する。
+     */
+    fun canAnimateReturnToApp(): Boolean {
+        if (returningToApp || visualSuspended || !lastDrawnValid) return false
+        val appSc = appLeash ?: return false
+        val recentsSc = recentsLeash ?: return false
+        val src = source ?: return false
+        if (!appSc.isValid || !recentsSc.isValid) return false
+        return RecentsLiveReturnGeometry.canAnimateReturn(lastLeashValues, src.width(), src.height())
+    }
+
+    /**
+     * ライブ表示中のアプリリーシュを Recents の上へ持ち上げ、カード位置からフルスクリーンへ
+     * 滑らかに拡大復帰させた後に [onFinished] を実行する。
+     *
+     * アプリを一度も `hidden=1`（停止）にしないため、Unity 等の `SurfaceView` 再生成による黒カードや、
+     * Recents の穴あき再描画とのレースによる1フレーム消失を根本から防ぐ。
+     */
+    fun animateReturnToApp(onFinished: Runnable): Boolean {
+        if (!canAnimateReturnToApp()) return false
+        val appSc = appLeash ?: return false
+        val recentsSc = recentsLeash ?: return false
+        val src = source ?: return false
+        val start = RecentsLiveReturnStart(
+            scaleX = lastLeashValues[Matrix.MSCALE_X],
+            scaleY = lastLeashValues[Matrix.MSCALE_Y],
+            translateX = lastLeashValues[Matrix.MTRANS_X],
+            translateY = lastLeashValues[Matrix.MTRANS_Y],
+            cropLeft = lastCropRect.left,
+            cropTop = lastCropRect.top,
+            cropRight = lastCropRect.right,
+            cropBottom = lastCropRect.bottom,
+            cornerRadius = lastCornerRadius,
+            sourceWidth = src.width(),
+            sourceHeight = src.height(),
+        )
+
+        returningToApp = true
+        val animTx = Transaction()
+        val animCrop = Rect()
+
+        fun applyReturnFrame(fraction: Float) {
+            if (!appSc.isValid) return
+            val frame = RecentsLiveReturnGeometry.interpolate(start, fraction)
+            animCrop.set(frame.cropLeft, frame.cropTop, frame.cropRight, frame.cropBottom)
+            animTx.setScale(appSc, frame.scaleX, frame.scaleY)
+                .setPosition(appSc, frame.translateX, frame.translateY)
+                .setCrop(appSc, animCrop)
+                .setAlpha(appSc, 1f)
+                .setVisibility(appSc, true)
+            runCatching { rawCornerRadius.invoke(animTx, appSc, frame.cornerRadius) }
+            if (recentsSc.isValid) {
+                runCatching { relativeLayer.invoke(animTx, appSc, recentsSc, 1) }
+                animTx.setAlpha(recentsSc, frame.recentsAlpha)
+            }
+            animTx.apply()
+        }
+
+        // タップ直後の同一フレームから appLeash を Recents の上へ持ち上げ、穴露出を完全に遮断する。
+        runCatching { applyReturnFrame(0f) }.onFailure { error ->
+            returningToApp = false
+            animTx.close()
+            HookEntry.log("RECENTS_LIVE_RETURN_START_ERROR $error")
+            return false
+        }
+
+        var canceled = false
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = RETURN_ANIMATION_DURATION_MS
+            interpolator = RETURN_INTERPOLATOR
+            addUpdateListener { anim ->
+                if (!canceled) {
+                    runCatching { applyReturnFrame(anim.animatedValue as Float) }
+                }
+            }
+            addListener(
+                object : AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: Animator) {
+                        canceled = true
+                    }
+
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (returnAnimator === animation) {
+                            returnAnimator = null
+                        }
+                        returningToApp = false
+                        try {
+                            if (!canceled) {
+                                runCatching { applyReturnFrame(1f) }
+                            }
+                        } finally {
+                            animTx.close()
+                        }
+                        if (!canceled) {
+                            onFinished.run()
+                        }
+                    }
+                },
+            )
+        }
+        returnAnimator = animator
+        animator.start()
+        return true
+    }
+
+    /**
+     * 穴あきカードをサムネイル再描画へ戻し、そのフレームが RenderThread にコミットされた直後に
+     * [afterCommitted] を1回だけ実行する。
+     *
+     * 別タスクタップ・Back/Home 離脱時に、Recents ウィンドウの再描画より先に下層のライブアプリが
+     * 非表示化されてカードが1フレーム消失する現象を防ぐ。
+     */
+    fun clearAndRunOnCommitted(afterCommitted: Runnable) {
+        val currentApplier = syncApplier
+        val currentRoot = root
+        val currentScene = scene
+        val canWait =
+            !returningToApp &&
+                currentApplier != null &&
+                currentRoot != null &&
+                currentRoot.isAttachedToWindow() &&
+                currentRoot.isShown() &&
+                currentScene != null
+        clear(immediate = false, ensureFrameSync = canWait)
+        if (!canWait) {
+            afterCommitted.run()
+            return
+        }
+        val fired = AtomicBoolean(false)
+        val finishOnce = Runnable {
+            if (fired.compareAndSet(false, true)) {
+                afterCommitted.run()
+            }
+        }
+        runCatching {
+            onSafeToRelease.invoke(currentApplier, finishOnce)
+            mainHandler.postDelayed(finishOnce, COMMIT_WAIT_TIMEOUT_MS)
+        }.onFailure {
+            finishOnce.run()
+        }
+    }
+
+    fun clear(immediate: Boolean = false, ensureFrameSync: Boolean = false) {
+        val activeReturnAnim = returnAnimator
+        if (activeReturnAnim != null) {
+            returnAnimator = null
+            returningToApp = false
+            activeReturnAnim.cancel()
+        }
+        lastDrawnValid = false
         val currentRoot = root
         val currentScene = scene
         val currentLeash = appLeash
@@ -590,7 +770,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
                 rootAttached = currentRoot?.isAttachedToWindow() == true,
                 rootShown = currentRoot?.isShown() == true,
                 hasSyncApplier = currentApplier != null,
-                hasPendingVisualWork = blur.hasActiveEffect() || needsAlphaRestore,
+                hasPendingVisualWork = blur.hasActiveEffect() || needsAlphaRestore || ensureFrameSync,
             )
 
         visualSuspended = false
@@ -656,5 +836,11 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     fun uninstall() {
         clear(immediate = true)
         drawHook.unhook()
+    }
+
+    companion object {
+        private const val RETURN_ANIMATION_DURATION_MS = 220L
+        private const val COMMIT_WAIT_TIMEOUT_MS = 50L
+        private val RETURN_INTERPOLATOR = PathInterpolator(0.22f, 1f, 0.36f, 1f)
     }
 }

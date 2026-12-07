@@ -85,10 +85,13 @@ class RecentsLiveTileHooks {
     private var activityType: Method? = null
     private var setHold: Method? = null
     private var finish: Method? = null
+    private var finishControllerMethod: Method? = null
     private var systemController: Method? = null
     private var recentTarget: Method? = null
     private var taskId: Method? = null
+    private var taskList: Method? = null
     private var taskScene: Method? = null
+    private var reenteringPerformClickView: View? = null
     private var handlerDisplay: Method? = null
     private var handlerKeyInjector: Method? = null
     private var injectKey: Method? = null
@@ -176,6 +179,7 @@ class RecentsLiveTileHooks {
         @JvmField var navigationInjector: Any? = null
         @JvmField var taskId: Int = 0
         @JvmField var boundRoot: View? = null
+        @JvmField var returning: Boolean = false
 
         init {
             manager = m
@@ -340,6 +344,7 @@ class RecentsLiveTileHooks {
                 "com.honeyspace.ui.honeypots.tasklist.presentation.TaskView",
             )
         taskId = taskViewType!!.compatibleMethod("getFirstTaskId")
+        taskList = runCatching { taskViewType!!.compatibleMethod("getTasks") }.getOrNull()
         taskScene = taskViewType!!.compatibleMethod("getTaskSceneView")
         val dispatch =
             taskViewType!!
@@ -382,6 +387,34 @@ class RecentsLiveTileHooks {
                 Boolean::class.javaPrimitiveType,
                 Boolean::class.javaPrimitiveType,
             )
+        finishControllerMethod = finishController
+        val leashUpdaterType =
+            runCatching {
+                RecentsLiveTileHooks.type(
+                    loader,
+                    "com.honeyspace.gesture.recentsanimation.LeashUpdater",
+                )
+            }.getOrNull()
+        val remoteTargetType =
+            runCatching { RecentsLiveTileHooks.type(loader, "android.view.RemoteAnimationTarget") }
+                .getOrNull()
+        val remoteTargetLeashField =
+            remoteTargetType?.let { runCatching { it.compatibleField("leash").apply { isAccessible = true } }.getOrNull() }
+        val switchToHome =
+            if (leashUpdaterType != null && remoteTargetType != null) {
+                runCatching {
+                    RecentsLiveTileHooks.method(
+                        leashUpdaterType,
+                        "switchToHomeTarget",
+                        Void.TYPE,
+                        View::class.java,
+                        remoteTargetType,
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+        val performClickMethod = View::class.java.compatibleMethod("performClick")
         val gestureLaunch =
             RecentsLiveTileHooks.method(
                 RecentsLiveTileHooks.type(
@@ -466,7 +499,9 @@ class RecentsLiveTileHooks {
                 input,
                 taskMessage,
                 nativeInput,
-            ),
+            ).let { baseList ->
+                if (switchToHome != null) ArrayList(baseList).apply { add(switchToHome) } else baseList
+            },
         )
         try {
             surface = RecentsLiveSurface(loader, Runnable { fallback("unsupported live surface") })
@@ -535,12 +570,21 @@ class RecentsLiveTileHooks {
                                                 foregroundRecents !== activity
                                         )
                                             return@Runnable
-                                        release("back key")
-                                        try {
-                                            back.invoke(activity)
-                                        } catch (error: Throwable) {
-                                            HookEntry.log("RECENTS_LIVE_BACK_ERROR " + error)
-                                        }
+                                        surface!!.clearAndRunOnCommitted(
+                                            Runnable {
+                                                if (
+                                                    sessions.get(s!!.manager()) != s ||
+                                                        foregroundRecents !== activity
+                                                )
+                                                    return@Runnable
+                                                release("back key")
+                                                try {
+                                                    back.invoke(activity)
+                                                } catch (error: Throwable) {
+                                                    HookEntry.log("RECENTS_LIVE_BACK_ERROR " + error)
+                                                }
+                                            }
+                                        )
                                     }
                                 )
                         }
@@ -630,28 +674,35 @@ class RecentsLiveTileHooks {
                                             val key: Int =
                                                 p.getObjectExtra("liveNavigationKey") as Int
                                             val activity: Activity? = foregroundRecents
-                                            release(
+                                            val reason =
                                                 if (key == KeyEvent.KEYCODE_HOME)
                                                     "native navigation home"
                                                 else "native navigation back"
+                                            surface!!.clearAndRunOnCommitted(
+                                                Runnable {
+                                                    if (sessions.get(s.manager()) != s || !s.held)
+                                                        return@Runnable
+                                                    release(reason)
+                                                    try {
+                                                        if (
+                                                            key == KeyEvent.KEYCODE_BACK &&
+                                                                activity != null
+                                                        )
+                                                            back.invoke(activity)
+                                                        else
+                                                            injectKey!!.invoke(
+                                                                injector,
+                                                                key,
+                                                                Process.myUid() / 100000,
+                                                                0,
+                                                            )
+                                                    } catch (error: Throwable) {
+                                                        HookEntry.log(
+                                                            "RECENTS_LIVE_NAVIGATION_ERROR " + error
+                                                        )
+                                                    }
+                                                }
                                             )
-                                            try {
-                                                if (
-                                                    key == KeyEvent.KEYCODE_BACK && activity != null
-                                                )
-                                                    back.invoke(activity)
-                                                else
-                                                    injectKey!!.invoke(
-                                                        injector,
-                                                        key,
-                                                        Process.myUid() / 100000,
-                                                        0,
-                                                    )
-                                            } catch (error: Throwable) {
-                                                HookEntry.log(
-                                                    "RECENTS_LIVE_NAVIGATION_ERROR " + error
-                                                )
-                                            }
                                         }
                                     )
                                 }
@@ -694,6 +745,121 @@ class RecentsLiveTileHooks {
                     if (sessions.containsKey(p!!.thisObject) && JavaBoolean.TRUE != p!!.args[0])
                         p!!.setResult(true)
                 },
+            )
+            // needRecentsActivityCall を強制有効化したセッション中にホームへ戻る際、
+            // 1) 非表示の LauncherActivity View の次フレーム待ちにぶら下げると発火しないデッドロックを防ぐため即時適用し、
+            // 2) SystemUI Shell が約 15ms 後にマージ用 startT で leash を hidden=1/alpha=0 へ上書きするレースに対抗し、
+            //    短時間後に valid な leash を再表示することで ~800ms のホーム消失を根絶する。
+            if (switchToHome != null) {
+                val mainHandler = android.os.Handler(Looper.getMainLooper())
+                hook(
+                    switchToHome,
+                    false,
+                    RecentsLiveTileHooks.Action { p: ModernHook.Param? ->
+                        if (sessions.isNotEmpty()) {
+                            if (p!!.args[0] != null) {
+                                p.args[0] = null
+                            }
+                            val target = p.args.getOrNull(1)
+                            val leash =
+                                if (target != null && remoteTargetLeashField != null) {
+                                    runCatching {
+                                        remoteTargetLeashField.get(target) as? android.view.SurfaceControl
+                                    }.getOrNull()
+                                } else {
+                                    null
+                                }
+                            if (leash != null && leash.isValid) {
+                                val reapply = Runnable {
+                                    if (sessions.isEmpty() || !leash.isValid) return@Runnable
+                                    runCatching {
+                                        android.view.SurfaceControl.Transaction().use { tx ->
+                                            tx.setAlpha(leash, 1.0f)
+                                                .setVisibility(leash, true)
+                                                .apply()
+                                        }
+                                    }
+                                }
+                                mainHandler.postDelayed(reapply, 25L)
+                                mainHandler.postDelayed(reapply, 60L)
+                            }
+                            HookEntry.log("RECENTS_LIVE_HOME_SWITCH_IMMEDIATE leashValid=${leash?.isValid == true}")
+                        }
+                    },
+                )
+            }
+            // ライブ表示中のカードタップ時は、同一タスクなら停止・再起動を挟まずそのまま拡大復帰し、
+            // 別タスクなら穴埋めフレームのコミット完了後にリリースして1フレーム消失を防ぐ。
+            hooks.add(
+                ModernHook.hookMethod(
+                    performClickMethod,
+                    object : ModernHook.Callback() {
+                        override fun beforeHookedMethod(p: ModernHook.Param) {
+                            if (
+                                !enabled ||
+                                    failed ||
+                                    releasing ||
+                                    Looper.myLooper() != Looper.getMainLooper()
+                            ) {
+                                return
+                            }
+                            val view = p.thisObject as? View ?: return
+                            if (reenteringPerformClickView === view) return
+                            if (taskViewType == null || !taskViewType!!.isInstance(view)) return
+                            if (isRecentsScrolling(view)) return
+                            val root = view.getRootView() ?: return
+                            val activeSession =
+                                ArrayList<RecentsLiveTileHooks.Session?>(sessions.values)
+                                    .firstOrNull { ss ->
+                                        ss != null && ss.held && ss.boundRoot === root
+                                    } ?: return
+                            if (activeSession.returning) {
+                                p.setResult(true)
+                                return
+                            }
+                            val liveSurface = surface ?: return
+                            val tasks = runCatching { taskList?.invoke(view) as? MutableList<*> }.getOrNull()
+                            val clickedTaskId = runCatching { taskId?.invoke(view) as? Int }.getOrNull() ?: -1
+                            if (
+                                tasks != null &&
+                                    tasks.size == 1 &&
+                                    clickedTaskId == activeSession.taskId &&
+                                    liveSurface.canAnimateReturnToApp()
+                            ) {
+                                p.setResult(true)
+                                activeSession.returning = true
+                                val started =
+                                    liveSurface.animateReturnToApp(
+                                        Runnable { completeLiveReturn(activeSession) },
+                                    )
+                                if (started) {
+                                    HookEntry.log("RECENTS_LIVE_RETURN_ANIM taskId=${activeSession.taskId}")
+                                    return
+                                }
+                                activeSession.returning = false
+                            }
+                            // 別タスク起動または拡大復帰非適用時は、1フレーム穴埋めコミットを待ってから実行する。
+                            p.setResult(true)
+                            activeSession.returning = true
+                            liveSurface.clearAndRunOnCommitted(
+                                Runnable {
+                                    activeSession.returning = false
+                                    if (sessions.get(activeSession.manager()) == activeSession && activeSession.held) {
+                                        release("recents task click committed")
+                                    }
+                                    if (view.isAttachedToWindow()) {
+                                        reenteringPerformClickView = view
+                                        try {
+                                            view.performClick()
+                                        } finally {
+                                            reenteringPerformClickView = null
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    },
+                ),
             )
             // Return/cancel decisions must restore focus policy before native finish returns focus.
             hook(
@@ -1047,6 +1213,34 @@ class RecentsLiveTileHooks {
         setHold!!.invoke(s.gesture(), s.originalHold())
         setDiagnostic(if (enabled) "ready" else "off")
         HookEntry.log("RECENTS_LIVE_END native invalidation")
+    }
+
+    private fun isRecentsScrolling(taskView: View): Boolean {
+        val parent = taskView.getParent() ?: return false
+        return runCatching {
+            val state = parent.javaClass.getMethod("getScrollState").invoke(parent) as? Int
+            state != null && state != 0
+        }.getOrDefault(false)
+    }
+
+    private fun completeLiveReturn(s: RecentsLiveTileHooks.Session) {
+        if (releasing || sessions.get(s.manager()) != s) return
+        releasing = true
+        try {
+            focus.end(focusOwners.remove(s.manager()))
+            setHold!!.invoke(s.gesture(), s.originalHold())
+            surface?.clear(immediate = true)
+            sessions.remove(s.manager())
+            gestures.remove(s.gesture())
+            finishControllerMethod!!.invoke(s.manager(), false, false)
+            setDiagnostic(if (enabled) "ready" else "off")
+            HookEntry.log("RECENTS_LIVE_RETURN_DONE taskId=${s.taskId}")
+        } catch (t: Throwable) {
+            HookEntry.log("RECENTS_LIVE_RETURN_ERROR $t")
+            runCatching { finish!!.invoke(s.manager()) }
+        } finally {
+            releasing = false
+        }
     }
 
     private fun release(reason: String?) {
