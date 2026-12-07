@@ -192,6 +192,12 @@ internal object LauncherWallpaperTransitionHooks {
                             synchronized(targetBoundsLock) {
                                 targetBoundsByLeash[leash] = resolvedBounds
                             }
+                            HomeFolderBridgeBlur.onWallpaperLeashStarted(
+                                leash = leash,
+                                boundsWidth = resolvedBounds.width,
+                                boundsHeight = resolvedBounds.height,
+                                loader = loader,
+                            )
                         }
                         HookEntry.log(
                             "LAUNCHER_WALLPAPER_TARGET_BOUNDS leashValid=${leash?.isValid == true} " +
@@ -345,14 +351,17 @@ internal object LauncherWallpaperTransitionHooks {
             // クローズ遷移終了時に壁紙サーフェスが拡大・ズレたまま残らないよう単位行列へ同期リセットする。
             installed += ModernHook.aroundMethod(endMethod) { chain ->
                 val owner = chain.thisObject
-                if (owner != null && !isOpenField.getBoolean(owner)) {
+                if (owner != null) {
                     val surface = surfaceField.get(owner) as? SurfaceControl
-                    if (surface != null && surface.isValid) {
-                        applyTransform(
-                            surface = surface,
-                            transform = WallpaperTransitionGeometry.IDENTITY_TRANSFORM,
-                            useVsync = Looper.myLooper() === mainLooper,
-                        )
+                    if (surface != null) {
+                        HomeFolderBridgeBlur.onWallpaperLeashEnded(surface)
+                        if (!isOpenField.getBoolean(owner) && surface.isValid) {
+                            applyTransform(
+                                surface = surface,
+                                transform = WallpaperTransitionGeometry.IDENTITY_TRANSFORM,
+                                useVsync = Looper.myLooper() === mainLooper,
+                            )
+                        }
                     }
                 }
                 chain.proceed()
@@ -375,6 +384,7 @@ internal object LauncherWallpaperTransitionHooks {
                         surfaceField.set(owner, null)
                     }
                     if (capturedSurface != null) {
+                        HomeFolderBridgeBlur.onWallpaperLeashEnded(capturedSurface)
                         synchronized(targetBoundsLock) {
                             targetBoundsByLeash.remove(capturedSurface)
                         }
@@ -424,6 +434,7 @@ internal object LauncherWallpaperTransitionHooks {
 
         // ホットリロード世代交代時に未処理の解放タスクを完了させたうえで安全にクリーンアップする。
         ModernHook.onGenerationRetired {
+            HomeFolderBridgeBlur.resetForRetirement()
             synchronized(targetBoundsLock) {
                 targetBoundsByLeash.clear()
                 loggedScaleLeashes.clear()

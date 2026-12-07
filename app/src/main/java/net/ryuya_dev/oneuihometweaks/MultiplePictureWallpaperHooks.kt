@@ -153,6 +153,7 @@ internal object MultiplePictureWallpaperHooks {
     ) {
         var drewBitmap: Boolean = false
         var drewColor: Boolean = false
+        var drewOpaqueBlack: Boolean = false
         var injectingFallback: Boolean = false
         var correctedDistortion: Boolean = false
         var capturedSource: Bitmap? = null
@@ -457,11 +458,42 @@ internal object MultiplePictureWallpaperHooks {
             val frame = activeFrame.get()
             if (frame != null && frame.canvas === param.thisObject && !frame.injectingFallback) {
                 frame.drewColor = true
+                val color = param.args.getOrNull(0) as? Int
+                val mode = param.args.getOrNull(1)
+                val isClearMode = mode == PorterDuff.Mode.CLEAR || mode == BlendMode.CLEAR
+                if (isClearMode || (color != null && WallpaperResizeCachePolicy.isOpaqueBlackColor(color))) {
+                    frame.drewOpaqueBlack = true
+                }
             }
         }
         hookOptionalMethod(canvasClass, "drawColor", intType, onBefore = colorObserver)
         hookOptionalMethod(canvasClass, "drawColor", intType, PorterDuff.Mode::class.java, onBefore = colorObserver)
         hookOptionalMethod(canvasClass, "drawColor", intType, BlendMode::class.java, onBefore = colorObserver)
+        hookOptionalMethod(canvasClass, "drawARGB", intType, intType, intType, intType) { param ->
+            val frame = activeFrame.get()
+            if (frame != null && frame.canvas === param.thisObject && !frame.injectingFallback) {
+                frame.drewColor = true
+                val a = (param.args[0] as? Int) ?: return@hookOptionalMethod
+                val r = (param.args[1] as? Int) ?: return@hookOptionalMethod
+                val g = (param.args[2] as? Int) ?: return@hookOptionalMethod
+                val b = (param.args[3] as? Int) ?: return@hookOptionalMethod
+                if (a >= 240 && r <= 16 && g <= 16 && b <= 16) {
+                    frame.drewOpaqueBlack = true
+                }
+            }
+        }
+        hookOptionalMethod(canvasClass, "drawRGB", intType, intType, intType) { param ->
+            val frame = activeFrame.get()
+            if (frame != null && frame.canvas === param.thisObject && !frame.injectingFallback) {
+                frame.drewColor = true
+                val r = (param.args[0] as? Int) ?: return@hookOptionalMethod
+                val g = (param.args[1] as? Int) ?: return@hookOptionalMethod
+                val b = (param.args[2] as? Int) ?: return@hookOptionalMethod
+                if (r <= 16 && g <= 16 && b <= 16) {
+                    frame.drewOpaqueBlack = true
+                }
+            }
+        }
     }
 
     private fun hookOptionalMethod(
@@ -611,7 +643,14 @@ internal object MultiplePictureWallpaperHooks {
         if (!frame.drewColor) return
 
         val fallbackBitmap = synchronized(state) {
-            if (!state.policy.shouldUseFallback(frame.width, frame.height, frame.nowMs)) {
+            if (
+                !state.policy.shouldUseFallback(
+                    canvasWidth = frame.width,
+                    canvasHeight = frame.height,
+                    nowMs = frame.nowMs,
+                    isOpaqueBlackColor = frame.drewOpaqueBlack,
+                )
+            ) {
                 return@synchronized null
             }
             state.selectFallbackBitmap(frame.width, frame.height)
@@ -637,7 +676,7 @@ internal object MultiplePictureWallpaperHooks {
             lastFallbackLogMs = frame.nowMs
             HookEntry.log(
                 "MPW_RESIZE_FALLBACK surface=${frame.width}x${frame.height} " +
-                    "cached=${fallbackBitmap.width}x${fallbackBitmap.height}",
+                    "cached=${fallbackBitmap.width}x${fallbackBitmap.height} black=${frame.drewOpaqueBlack}",
             )
         }
     }

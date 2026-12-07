@@ -41,6 +41,18 @@ internal data class RecentsLiveReturnFrame(
  * `appLeash` をカード位置からフルスクリーンへ滑らかに拡大復帰させるための純粋幾何計算。
  */
 internal object RecentsLiveReturnGeometry {
+    /**
+     * One UI Home (`HighEndOpenParams` / `TaskValueCalculator`) 標準の Recents タスク起動時間。
+     * `ValueAnimator` がシステム設定の `animator_duration_scale` を自動反映する。
+     */
+    const val RETURN_ANIMATION_DURATION_MS: Long = 350L
+
+    /** One UI Home (`HighEndOpenParams` / `TaskLaunchAnimationDelegate`) 標準の Recents フェード時間。 */
+    const val RECENTS_ALPHA_DURATION_MS: Long = 250L
+
+    /** `TaskLaunchAnimationDelegate` の `clampToProgress(LINEAR, 0.2f, 1.0f)` 下限進捗。 */
+    const val RECENTS_ALPHA_START_BOUND: Float = 0.2f
+
     /** 回転・スキュー無しとみなす行列スキュー成分の許容誤差。 */
     private const val MAX_SKEW_EPSILON = 1e-3f
 
@@ -70,12 +82,47 @@ internal object RecentsLiveReturnGeometry {
     }
 
     /**
+     * `TaskLaunchAnimationDelegate` と同じタイミング（`alphaDuration=250ms`・下限 `0.2f` からの線形減衰）で
+     * 線形経過進捗 `linearFraction ∈ [0, 1]` に対応する Recents 背景の透過率を計算する。
+     */
+    fun computeRecentsAlpha(linearFraction: Float): Float {
+        if (!linearFraction.isFinite()) return 0f
+        val elapsedMs = linearFraction.coerceIn(0f, 1f) * RETURN_ANIMATION_DURATION_MS
+        val alphaProgress = (elapsedMs / RECENTS_ALPHA_DURATION_MS).coerceIn(0f, 1f)
+        if (alphaProgress <= RECENTS_ALPHA_START_BOUND) return 1f
+        if (alphaProgress >= 1f) return 0f
+        val clamped = (alphaProgress - RECENTS_ALPHA_START_BOUND) / (1f - RECENTS_ALPHA_START_BOUND)
+        return (1f - clamped).coerceIn(0f, 1f)
+    }
+
+    /**
      * 開始状態からフルスクリーン（単位行列・ソース全面クロップ・角丸 0・Recents 透過 0）へ
-     * 指定進捗 `fraction` で線形補間したフレーム状態を計算する。
+     * 単一の進捗 `fraction` で線形補間したフレーム状態を計算する。
      */
     fun interpolate(start: RecentsLiveReturnStart, fraction: Float): RecentsLiveReturnFrame {
         val t = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 1f
-        if (t >= 1f) {
+        return interpolate(
+            start = start,
+            positionProgress = t,
+            cornerProgress = t,
+            recentsAlpha = (1f - t).coerceIn(0f, 1f),
+        )
+    }
+
+    /**
+     * 位置・スケール進捗 [positionProgress]、角丸進捗 [cornerProgress]、および
+     * Recents 背景透過率 [recentsAlpha] を個別に指定してフレーム状態を計算する。
+     */
+    fun interpolate(
+        start: RecentsLiveReturnStart,
+        positionProgress: Float,
+        cornerProgress: Float,
+        recentsAlpha: Float,
+    ): RecentsLiveReturnFrame {
+        val pos = if (positionProgress.isFinite()) positionProgress.coerceIn(0f, 1f) else 1f
+        val corner = if (cornerProgress.isFinite()) cornerProgress.coerceIn(0f, 1f) else 1f
+        val alpha = if (recentsAlpha.isFinite()) recentsAlpha.coerceIn(0f, 1f) else 0f
+        if (pos >= 1f && corner >= 1f && alpha <= 0f) {
             return RecentsLiveReturnFrame(
                 scaleX = 1f,
                 scaleY = 1f,
@@ -89,26 +136,26 @@ internal object RecentsLiveReturnGeometry {
                 recentsAlpha = 0f,
             )
         }
-        val inv = 1f - t
-        val left = (start.cropLeft * inv).roundToInt().coerceIn(0, start.sourceWidth)
-        val top = (start.cropTop * inv).roundToInt().coerceIn(0, start.sourceHeight)
-        val right = (start.cropRight + (start.sourceWidth - start.cropRight) * t)
+        val invPos = 1f - pos
+        val left = (start.cropLeft * invPos).roundToInt().coerceIn(0, start.sourceWidth)
+        val top = (start.cropTop * invPos).roundToInt().coerceIn(0, start.sourceHeight)
+        val right = (start.cropRight + (start.sourceWidth - start.cropRight) * pos)
             .roundToInt()
             .coerceIn(left, start.sourceWidth)
-        val bottom = (start.cropBottom + (start.sourceHeight - start.cropBottom) * t)
+        val bottom = (start.cropBottom + (start.sourceHeight - start.cropBottom) * pos)
             .roundToInt()
             .coerceIn(top, start.sourceHeight)
         return RecentsLiveReturnFrame(
-            scaleX = start.scaleX + (1f - start.scaleX) * t,
-            scaleY = start.scaleY + (1f - start.scaleY) * t,
-            translateX = start.translateX * inv,
-            translateY = start.translateY * inv,
+            scaleX = start.scaleX + (1f - start.scaleX) * pos,
+            scaleY = start.scaleY + (1f - start.scaleY) * pos,
+            translateX = start.translateX * invPos,
+            translateY = start.translateY * invPos,
             cropLeft = left,
             cropTop = top,
             cropRight = right,
             cropBottom = bottom,
-            cornerRadius = (start.cornerRadius * inv).coerceAtLeast(0f),
-            recentsAlpha = inv.coerceIn(0f, 1f),
+            cornerRadius = (start.cornerRadius * (1f - corner)).coerceAtLeast(0f),
+            recentsAlpha = alpha,
         )
     }
 }

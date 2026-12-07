@@ -47,6 +47,29 @@ class WallpaperResizeCachePolicyTest {
     }
 
     @Test
+    fun delayedOpaqueBlackClearAfterRealBitmapTriggersFallbackUntilWindowExpires() {
+        val policy = WallpaperResizeCachePolicy(fallbackWindowMs = 2_500L)
+        policy.onRealBitmapDrawn(1440, 3120)
+
+        // 回転完了・1フレーム描画後に遅延再デコードで突然黒塗りフレームが来た場合でもキャッシュへフォールバックする。
+        assertTrue(WallpaperResizeCachePolicy.isOpaqueBlackColor(0xFF000000.toInt()))
+        assertTrue(WallpaperResizeCachePolicy.isOpaqueBlackColor(0xFF101010.toInt()))
+        assertFalse(WallpaperResizeCachePolicy.isOpaqueBlackColor(0xFF336699.toInt()))
+        assertFalse(WallpaperResizeCachePolicy.isOpaqueBlackColor(0x00000000))
+
+        assertTrue(policy.shouldUseFallback(1440, 3120, nowMs = 5_000L, isOpaqueBlackColor = true))
+        assertTrue(policy.shouldUseFallback(1440, 3120, nowMs = 7_500L, isOpaqueBlackColor = true))
+        // 2.5秒以上連続して黒塗りのままなら安全のため介入を打ち切る。
+        assertFalse(policy.shouldUseFallback(1440, 3120, nowMs = 7_501L, isOpaqueBlackColor = true))
+
+        // 再度実ビットマップが描画されたら黒連続ストリークをリセットし、次の遅延黒塗りも防げる。
+        policy.onRealBitmapDrawn(1440, 3120)
+        assertTrue(policy.shouldUseFallback(1440, 3120, nowMs = 10_000L, isOpaqueBlackColor = true))
+        // 非黒の単色描画はフォールバックしない。
+        assertFalse(policy.shouldUseFallback(1440, 3120, nowMs = 10_050L, isOpaqueBlackColor = false))
+    }
+
+    @Test
     fun fallbackExpiresAfterWindowToAvoidMaskingIntentionalBlackout() {
         val policy = WallpaperResizeCachePolicy(fallbackWindowMs = 2_500L)
         policy.onRealBitmapDrawn(1440, 3120)

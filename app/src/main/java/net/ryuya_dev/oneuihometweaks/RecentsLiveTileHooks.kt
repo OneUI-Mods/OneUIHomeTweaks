@@ -111,14 +111,39 @@ class RecentsLiveTileHooks {
     private var releasing: Boolean = false
     private var application: Application? = null
     private var recentsType: Class<*>? = null
-    private var foregroundRecents: Activity? = null
+    @Volatile private var foregroundRecents: Activity? = null
+    @Volatile private var lastLauncherActivity: java.lang.ref.WeakReference<Activity>? = null
+    @Volatile private var lastRecentsActivity: java.lang.ref.WeakReference<Activity>? = null
+    @Volatile private var launcherResumed: Boolean = false
+    @Volatile private var lastLauncherHadBlur: Boolean = false
+    @Volatile private var lastLauncherBlurSpec: HomeFolderBridgeBlurPolicy.BlurSpec? = null
+    @Volatile private var activePreserveSession: Session? = null
+    private var hookClassLoader: ClassLoader? = null
+    private var viewRootGetViewMethod: Method? = null
+    private var blurDrawableType: Class<*>? = null
+    private var blurDrawableRadiusField: Field? = null
+    private var blurDrawableAlphaField: Field? = null
+    private var blurDrawableColorCurveField: Field? = null
+    @Volatile private var blurRegionRadiusField: Field? = null
+    @Volatile private var blurRegionAlphaField: Field? = null
+    @Volatile private var blurRegionColorCurveField: Field? = null
+    @Volatile private var blurRegionClassInspected: Boolean = false
+    @Volatile private var cachedEmptyBlurRegions: Any? = null
     private val lifecycle: ActivityLifecycleCallbacks =
         object : ActivityLifecycleCallbacks {
-            override fun onActivityCreated(a: Activity, b: Bundle?) {}
+            override fun onActivityCreated(a: Activity, b: Bundle?) {
+                trackActivity(a)
+            }
 
-            override fun onActivityStarted(a: Activity) {}
+            override fun onActivityStarted(a: Activity) {
+                trackActivity(a)
+            }
 
             override fun onActivityResumed(a: Activity) {
+                trackActivity(a)
+                if (isLauncherActivity(a)) {
+                    launcherResumed = true
+                }
                 if (recentsType != null && recentsType!!.isInstance(a)) foregroundRecents = a
                 if (
                     recentsType != null &&
@@ -131,11 +156,17 @@ class RecentsLiveTileHooks {
             }
 
             override fun onActivityPaused(a: Activity) {
+                if (isLauncherActivity(a)) {
+                    launcherResumed = false
+                }
                 releaseActivity(a, "recents paused")
                 if (foregroundRecents === a) foregroundRecents = null
             }
 
             override fun onActivityStopped(a: Activity) {
+                if (isLauncherActivity(a)) {
+                    launcherResumed = false
+                }
                 releaseActivity(a, "recents stopped")
             }
 
@@ -180,6 +211,7 @@ class RecentsLiveTileHooks {
         @JvmField var taskId: Int = 0
         @JvmField var boundRoot: View? = null
         @JvmField var returning: Boolean = false
+        @Volatile @JvmField var preserveLauncherBlur: Boolean = false
 
         init {
             manager = m
@@ -202,6 +234,22 @@ class RecentsLiveTileHooks {
 
     @Throws(Exception::class)
     fun install(app: Context?, apk: String?, loader: ClassLoader?) {
+        hookClassLoader = loader
+        runCatching {
+            val drawableClass =
+                DexSymbols.findClass(
+                    "com.android.internal.graphics.drawable.BackgroundBlurDrawable",
+                    false,
+                    loader,
+                )
+            blurDrawableType = drawableClass
+            blurDrawableRadiusField =
+                drawableClass.compatibleDeclaredField("mBlurRadius").apply { isAccessible = true }
+            blurDrawableAlphaField =
+                runCatching { drawableClass.getDeclaredField("mAlpha").apply { isAccessible = true } }.getOrNull()
+            blurDrawableColorCurveField =
+                runCatching { drawableClass.getDeclaredField("mColorCurve").apply { isAccessible = true } }.getOrNull()
+        }
         val manager =
             RecentsLiveTileHooks.type(
                 loader,
@@ -748,9 +796,54 @@ class RecentsLiveTileHooks {
                 },
             )
             // needRecentsActivityCall を強制有効化したセッション中にホームへ戻る際、
+            // 開いたフォルダ等で LauncherActivity が背景ブラーを持っていたにもかかわらず
+            // 先行起動した RecentsActivity が遷移開始直後に wb=0.0 でブラーを0へ落とすことで
+            // 発生する約 140ms の生壁紙ブラー抜けを防ぐ。
+            // ViewRootImpl.dispatchBlurRegionsEx / dispatchBlurRegions の配列引数を RenderThread 込みで
+            // 直接観測・維持することで、色カーブ込みのブラー領域を1フレームも途切れさせずに保持する。
+            runCatching {
+                val viewRootClass =
+                    DexSymbols.findClass("android.view.ViewRootImpl", false, loader)
+                val getViewMethod = viewRootClass.compatibleMethod("getView")
+                viewRootGetViewMethod = getViewMethod
+                val dispatchMethods =
+                    viewRootClass.declaredMethods.filter { method ->
+                        (method.name == "dispatchBlurRegionsEx" || method.name == "dispatchBlurRegions") &&
+                            method.parameterTypes.any { it.isArray }
+                    }
+                if (dispatchMethods.isNotEmpty()) {
+                    for (dispatchMethod in dispatchMethods) {
+                        val regionsArgIndex =
+                            dispatchMethod.parameterTypes.indexOfFirst { it.isArray }
+                        if (regionsArgIndex < 0) continue
+                        dispatchMethod.isAccessible = true
+                        hooks.add(
+                            ModernHook.hookMethod(
+                                dispatchMethod,
+                                object : ModernHook.Callback() {
+                                    override fun beforeHookedMethod(p: ModernHook.Param) {
+                                        if (!enabled || failed) return
+                                        handleViewRootDispatchBlurRegions(p, regionsArgIndex)
+                                    }
+                                },
+                            ),
+                        )
+                    }
+                    HookEntry.log(
+                        "RECENTS_LIVE_PRESERVE_BLUR_READY methods=" +
+                            dispatchMethods.joinToString(",") { it.name },
+                    )
+                } else {
+                    HookEntry.log("RECENTS_LIVE_PRESERVE_BLUR_WARN no dispatchBlurRegions method")
+                }
+            }.onFailure { error ->
+                HookEntry.log("RECENTS_LIVE_PRESERVE_BLUR_WARN ${error.javaClass.simpleName}: ${error.message}")
+            }
+
+            // needRecentsActivityCall を強制有効化したセッション中にホームへ戻る際、
             // 1) 非表示の LauncherActivity View の次フレーム待ちにぶら下げると発火しないデッドロックを防ぐため即時適用し、
-            // 2) SystemUI Shell が約 15ms 後にマージ用 startT で leash を hidden=1/alpha=0 へ上書きするレースに対抗し、
-            //    短時間後に valid な leash を再表示することで ~800ms のホーム消失を根絶する。
+            // 2) SystemUI Shell が約 5〜15ms 後にマージ用 startT で leash を hidden=1/alpha=0 へ上書きするレースに対抗し、
+            //    短時間後に valid な leash を再表示する同一トランザクションで壁紙直上の橋渡しブラーを除去する。
             if (switchToHome != null) {
                 val mainHandler = android.os.Handler(Looper.getMainLooper())
                 hook(
@@ -771,18 +864,39 @@ class RecentsLiveTileHooks {
                                     null
                                 }
                             if (leash != null && leash.isValid) {
-                                val reapply = Runnable {
+                                val reapplyFirst = Runnable {
+                                    if (!leash.isValid) {
+                                        HomeFolderBridgeBlur.clear("home_switch_leash_invalid")
+                                        return@Runnable
+                                    }
+                                    runCatching {
+                                        android.view.SurfaceControl.Transaction().use { tx ->
+                                            if (sessions.isNotEmpty()) {
+                                                tx.setAlpha(leash, 1.0f)
+                                                    .setVisibility(leash, true)
+                                            }
+                                            HomeFolderBridgeBlur.detachInTransaction(tx, "home_switch")
+                                            tx.apply()
+                                        }
+                                    }.onFailure {
+                                        HomeFolderBridgeBlur.clear("home_switch_err")
+                                    }
+                                }
+                                val reapplyRetry = Runnable {
                                     if (sessions.isEmpty() || !leash.isValid) return@Runnable
                                     runCatching {
                                         android.view.SurfaceControl.Transaction().use { tx ->
                                             tx.setAlpha(leash, 1.0f)
                                                 .setVisibility(leash, true)
-                                                .apply()
+                                            HomeFolderBridgeBlur.detachInTransaction(tx, "home_switch_retry")
+                                            tx.apply()
                                         }
                                     }
                                 }
-                                mainHandler.postDelayed(reapply, 25L)
-                                mainHandler.postDelayed(reapply, 60L)
+                                mainHandler.postDelayed(reapplyFirst, 20L)
+                                mainHandler.postDelayed(reapplyRetry, 55L)
+                            } else {
+                                HomeFolderBridgeBlur.clear("home_switch_no_leash")
                             }
                             HookEntry.log("RECENTS_LIVE_HOME_SWITCH_IMMEDIATE leashValid=${leash?.isValid == true}")
                         }
@@ -912,11 +1026,23 @@ class RecentsLiveTileHooks {
                         if (s.held) return@Action
                         setDiagnostic("held")
                         s.held = true
+                        s.preserveLauncherBlur = false
+                        if (activePreserveSession === s) activePreserveSession = null
                         s.heldAt = SystemClock.uptimeMillis()
                         s.boundRoot =
                             recentTarget!!.invoke(systemController!!.invoke(s.manager())) as View?
                         HookEntry.log("RECENTS_LIVE_HELD native controller retained")
                         activateSurface(s)
+                        if (HomeFolderBridgeBlur.isShowing()) {
+                            android.os.Handler(Looper.getMainLooper()).postDelayed(
+                                {
+                                    if (s.held && HomeFolderBridgeBlur.isShowing()) {
+                                        HomeFolderBridgeBlur.clear("recents_held_timeout")
+                                    }
+                                },
+                                120L,
+                            )
+                        }
                     }
                 },
             )
@@ -1118,6 +1244,7 @@ class RecentsLiveTileHooks {
             return
         val s = RecentsLiveTileHooks.Session(p.thisObject!!, owner, nativeHold!!.getBoolean(owner))
         s.taskId = (p.args[0] as Int?)!!
+        resolveLauncherPreserveBlur(s)
         if (focusMode != 0) {
             val ownerToken = focus.begin(s.taskId, focusMode)
             if (ownerToken != null) focusOwners.put(p.thisObject, ownerToken)
@@ -1208,12 +1335,223 @@ class RecentsLiveTileHooks {
     @Throws(Exception::class)
     private fun end(s: RecentsLiveTileHooks.Session?) {
         if (s == null) return
+        if (activePreserveSession === s) activePreserveSession = null
+        HomeFolderBridgeBlur.clear("session_end")
         focus.end(focusOwners.remove(s.manager()))
         if (surface != null) surface!!.clear()
         gestures.remove(s.gesture())
         setHold!!.invoke(s.gesture(), s.originalHold())
         setDiagnostic(if (enabled) "ready" else "off")
         HookEntry.log("RECENTS_LIVE_END native invalidation")
+    }
+
+    private fun unwrapActivity(context: Context?): Activity? {
+        var current = context
+        var guard = 0
+        while (current != null && guard++ < 16) {
+            if (current is Activity) return current
+            current = (current as? android.content.ContextWrapper)?.baseContext
+        }
+        return null
+    }
+
+    private fun isLauncherActivity(a: Activity): Boolean =
+        (recentsType == null || !recentsType!!.isInstance(a)) &&
+            a.javaClass.simpleName.contains("Launcher", ignoreCase = true)
+
+    private fun trackActivity(a: Activity) {
+        if (recentsType != null && recentsType!!.isInstance(a)) {
+            lastRecentsActivity = java.lang.ref.WeakReference(a)
+        } else if (isLauncherActivity(a)) {
+            lastLauncherActivity = java.lang.ref.WeakReference(a)
+        }
+    }
+
+    private fun resolveLauncherPreserveBlur(s: Session) {
+        if (lastLauncherHadBlur) {
+            val spec =
+                lastLauncherBlurSpec
+                    ?: HomeFolderBridgeBlurPolicy.BlurSpec(
+                        radius = 250,
+                        alpha255 = HomeFolderBridgeBlurPolicy.DEFAULT_ALPHA_255,
+                        colorCurve = null,
+                    )
+            s.preserveLauncherBlur = true
+            activePreserveSession = s
+            HomeFolderBridgeBlur.activate(spec, hookClassLoader)
+            HookEntry.log(
+                "RECENTS_LIVE_PRESERVE_FOLDER_BLUR active=true radius=${spec.radius} " +
+                    "alpha=${spec.alpha255} hasCurve=${spec.colorCurve != null}",
+            )
+        } else {
+            activePreserveSession = null
+            HomeFolderBridgeBlur.clear("launcher_no_blur")
+        }
+    }
+
+    private fun handleViewRootDispatchBlurRegions(p: ModernHook.Param, regionsArgIndex: Int) {
+        val getView = viewRootGetViewMethod ?: return
+        val vri = p.thisObject ?: return
+        val rootView = runCatching { getView.invoke(vri) as? View }.getOrNull() ?: return
+        val regions = p.args.getOrNull(regionsArgIndex)
+        val regionCount = if (regions is Array<*>) regions.size else 0
+        val ownerActivity = unwrapActivity(rootView.context)
+
+        val launcherDecor = lastLauncherActivity?.get()?.window?.decorView
+        val isLauncherRoot =
+            (launcherDecor != null && rootView === launcherDecor) ||
+                (ownerActivity != null && isLauncherActivity(ownerActivity))
+        if (isLauncherRoot) {
+            if (ownerActivity != null) {
+                lastLauncherActivity = java.lang.ref.WeakReference(ownerActivity)
+            }
+            if (regionCount > 0) {
+                lastLauncherHadBlur = true
+                val extracted = extractBlurSpecFromRegions(regions as Array<*>)
+                if (extracted != null) {
+                    val prev = lastLauncherBlurSpec
+                    val mergedCurve =
+                        extracted.colorCurve
+                            ?: if (prev != null && prev.radius == extracted.radius) prev.colorCurve else null
+                    lastLauncherBlurSpec = extracted.copy(colorCurve = mergedCurve)
+                }
+                rootView.post { captureLauncherDrawableBlurSpec(rootView) }
+            } else if (launcherResumed || (rootView.isShown && rootView.hasWindowFocus())) {
+                lastLauncherHadBlur = false
+                lastLauncherBlurSpec = null
+            }
+            return
+        }
+
+        val session = activePreserveSession ?: return
+        val recentsDecor =
+            foregroundRecents?.window?.decorView ?: lastRecentsActivity?.get()?.window?.decorView
+        val isRecentsRoot =
+            (recentsDecor != null && rootView === recentsDecor) ||
+                (ownerActivity != null && recentsType != null && recentsType!!.isInstance(ownerActivity))
+        if (!isRecentsRoot) return
+
+        // 壁紙リーシュ直上の橋渡しブラーが表示中のあいだ、RecentsActivity 側の中途半端なブラーによる
+        // 二重ブラーを防ぐ。ホールド確定 (session.held=true) で自動的に解除される。
+        if (
+            HomeFolderBridgeBlurPolicy.shouldSuppressRecentsBlur(
+                preserveLauncherBlur = session.preserveLauncherBlur,
+                sessionHeld = session.held,
+                bridgeShowing = HomeFolderBridgeBlur.isShowing(),
+                incomingRegionCount = regionCount,
+            )
+        ) {
+            val emptyArray = emptyBlurRegionArrayFor(regions)
+            if (emptyArray != null) {
+                p.args[regionsArgIndex] = emptyArray
+            }
+        }
+    }
+
+    private fun extractBlurSpecFromRegions(regions: Array<*>): HomeFolderBridgeBlurPolicy.BlurSpec? {
+        var best: HomeFolderBridgeBlurPolicy.BlurSpec? = null
+        for (region in regions) {
+            if (region == null) continue
+            if (!blurRegionClassInspected) {
+                inspectBlurRegionClass(region.javaClass)
+            }
+            val radius = runCatching { blurRegionRadiusField?.getInt(region) }.getOrNull() ?: continue
+            val alphaFloat = runCatching { blurRegionAlphaField?.getFloat(region) }.getOrNull() ?: 1f
+            val curve = runCatching { blurRegionColorCurveField?.get(region) }.getOrNull()
+            val candidate =
+                HomeFolderBridgeBlurPolicy.buildSpec(
+                    radius = radius,
+                    alpha255 = HomeFolderBridgeBlurPolicy.normalizeRegionAlphaTo255(alphaFloat),
+                    colorCurve = curve,
+                ) ?: continue
+            if (best == null || candidate.radius > best.radius) {
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    private fun inspectBlurRegionClass(regionClass: Class<*>) {
+        blurRegionClassInspected = true
+        runCatching {
+            val fields = regionClass.declaredFields
+            blurRegionRadiusField =
+                fields.firstOrNull {
+                    (it.name == "blurRadius" || it.name == "mBlurRadius") &&
+                        it.type == Int::class.javaPrimitiveType
+                }?.apply { isAccessible = true }
+            blurRegionAlphaField =
+                fields.firstOrNull {
+                    (it.name == "alpha" || it.name == "mAlpha") &&
+                        it.type == Float::class.javaPrimitiveType
+                }?.apply { isAccessible = true }
+            blurRegionColorCurveField =
+                fields.firstOrNull {
+                    it.name.contains("Curve", ignoreCase = true) ||
+                        it.type.name.contains("ColorCurve", ignoreCase = true)
+                }?.apply { isAccessible = true }
+        }
+    }
+
+    private fun captureLauncherDrawableBlurSpec(rootView: View) {
+        val drawableType = blurDrawableType ?: return
+        val radiusField = blurDrawableRadiusField ?: return
+        if (!rootView.isAttachedToWindow || rootView.width <= 0 || rootView.height <= 0) return
+        val best = findMaxLauncherBlurDrawable(rootView, rootView, drawableType, radiusField, 0)
+        if (best != null && lastLauncherHadBlur) {
+            val prev = lastLauncherBlurSpec
+            lastLauncherBlurSpec = best
+            if (prev == null || prev.radius != best.radius || (prev.colorCurve == null && best.colorCurve != null)) {
+                HookEntry.log(
+                    "RECENTS_LIVE_LAUNCHER_BLUR_CAPTURED radius=${best.radius} " +
+                        "alpha=${best.alpha255} hasCurve=${best.colorCurve != null}",
+                )
+            }
+        }
+    }
+
+    private fun findMaxLauncherBlurDrawable(
+        root: View,
+        view: View,
+        drawableType: Class<*>,
+        radiusField: Field,
+        depth: Int,
+    ): HomeFolderBridgeBlurPolicy.BlurSpec? {
+        if (depth > 32) return null
+        var best: HomeFolderBridgeBlurPolicy.BlurSpec? = null
+        val drawable = view.background
+        if (
+            drawable != null &&
+                drawableType.isInstance(drawable) &&
+                view.width >= root.width * 0.9f &&
+                view.height >= root.height * 0.9f
+        ) {
+            val radius = runCatching { radiusField.getInt(drawable) }.getOrDefault(0)
+            val alpha =
+                runCatching { blurDrawableAlphaField?.getInt(drawable) }
+                    .getOrNull() ?: HomeFolderBridgeBlurPolicy.DEFAULT_ALPHA_255
+            val curve = runCatching { blurDrawableColorCurveField?.get(drawable) }.getOrNull()
+            best = HomeFolderBridgeBlurPolicy.buildSpec(radius, alpha, curve)
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                val childBest =
+                    findMaxLauncherBlurDrawable(root, view.getChildAt(i), drawableType, radiusField, depth + 1)
+                if (childBest != null && (best == null || childBest.radius > best.radius)) {
+                    best = childBest
+                }
+            }
+        }
+        return best
+    }
+
+    private fun emptyBlurRegionArrayFor(regions: Any?): Any? {
+        val cached = cachedEmptyBlurRegions
+        if (cached != null) return cached
+        val componentType = regions?.javaClass?.componentType ?: return null
+        val empty = java.lang.reflect.Array.newInstance(componentType, 0)
+        cachedEmptyBlurRegions = empty
+        return empty
     }
 
     private fun isRecentsScrolling(taskView: View): Boolean {
@@ -1228,6 +1566,7 @@ class RecentsLiveTileHooks {
         if (releasing || sessions.get(s.manager()) != s) return
         releasing = true
         try {
+            HomeFolderBridgeBlur.clear("live_return_done")
             focus.end(focusOwners.remove(s.manager()))
             setHold!!.invoke(s.gesture(), s.originalHold())
             surface?.clear(immediate = true)
@@ -1253,6 +1592,8 @@ class RecentsLiveTileHooks {
         for (owner in ArrayList<RecentsFocusClient.Lease?>(focusOwners.values)) focus.end(owner)
         focusOwners.clear()
         releasing = true
+        activePreserveSession = null
+        HomeFolderBridgeBlur.clear("release_${reason ?: "unknown"}")
         if (surface != null) surface!!.clear()
         try {
             for (s in ArrayList<RecentsLiveTileHooks.Session?>(sessions.values)) try {
@@ -1296,6 +1637,7 @@ class RecentsLiveTileHooks {
     fun uninstall() {
         enabled = false
         release("uninstall")
+        HomeFolderBridgeBlur.clear("uninstall")
         for (h in hooks) try {
             h!!.unhook()
         } catch (ignored: Throwable) {}

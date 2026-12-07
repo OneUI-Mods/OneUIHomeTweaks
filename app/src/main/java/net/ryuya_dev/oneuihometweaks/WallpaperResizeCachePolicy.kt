@@ -54,6 +54,7 @@ internal class WallpaperResizeCachePolicy(
     private var lastRealBitmapWidth: Int = 0
     private var lastRealBitmapHeight: Int = 0
     private var fallbackDeadlineMs: Long = 0L
+    private var blackFallbackStreakStartMs: Long = 0L
 
     /**
      * `WallpaperService.Engine.onSurfaceChanged` でサーフェス寸法が変化した際に呼び出す。
@@ -98,17 +99,36 @@ internal class WallpaperResizeCachePolicy(
         lastRealBitmapWidth = canvasWidth
         lastRealBitmapHeight = canvasHeight
         fallbackDeadlineMs = 0L
+        blackFallbackStreakStartMs = 0L
     }
 
     /**
-     * `drawBitmap` が呼ばれず `drawColor` のみで終了したフレームに対して、
+     * `drawBitmap` が呼ばれず `drawColor` 等のみで終了したフレームに対して、
      * キャッシュ壁紙によるフォールバック描画を行うべきかを判定する。
+     *
+     * サイズ変更直後の猶予ウィンドウ内はもちろん、一度実ビットマップを描画した写真壁紙エンジンが
+     * 回転後の遅延再デコードやリレイアウト等で突然不透明な黒塗りクリア（[isOpaqueBlackColor]）だけを
+     * 提出した場合も、最大 [fallbackWindowMs] の間はキャッシュ壁紙で暗転を防ぐ。
      */
-    fun shouldUseFallback(canvasWidth: Int, canvasHeight: Int, nowMs: Long): Boolean {
+    fun shouldUseFallback(
+        canvasWidth: Int,
+        canvasHeight: Int,
+        nowMs: Long,
+        isOpaqueBlackColor: Boolean = false,
+    ): Boolean {
         if (canvasWidth <= 1 || canvasHeight <= 1) return false
         if (lastRealBitmapWidth <= 0 || lastRealBitmapHeight <= 0) return false
-        if (fallbackDeadlineMs <= 0L) return false
-        return nowMs <= fallbackDeadlineMs
+        if (fallbackDeadlineMs > 0L && nowMs <= fallbackDeadlineMs) {
+            return true
+        }
+        if (!isOpaqueBlackColor) {
+            blackFallbackStreakStartMs = 0L
+            return false
+        }
+        if (blackFallbackStreakStartMs == 0L) {
+            blackFallbackStreakStartMs = nowMs
+        }
+        return (nowMs - blackFallbackStreakStartMs) <= fallbackWindowMs
     }
 
     /**
@@ -120,6 +140,7 @@ internal class WallpaperResizeCachePolicy(
         lastRealBitmapWidth = 0
         lastRealBitmapHeight = 0
         fallbackDeadlineMs = 0L
+        blackFallbackStreakStartMs = 0L
     }
 
     companion object {
@@ -137,6 +158,17 @@ internal class WallpaperResizeCachePolicy(
 
         /** 引き伸ばし歪みと判定するアスペクト比乖離のしきい値。 */
         internal const val MAX_ASPECT_RATIO_DISTORTION: Double = 1.25
+
+        /**
+         * ARGB 色値が再デコード中の黒画面クリア（不透明な黒系）に該当するかを判定する。
+         */
+        fun isOpaqueBlackColor(color: Int): Boolean {
+            val alpha = (color ushr 24) and 0xFF
+            val red = (color ushr 16) and 0xFF
+            val green = (color ushr 8) and 0xFF
+            val blue = color and 0xFF
+            return alpha >= 240 && red <= 16 && green <= 16 && blue <= 16
+        }
 
         /**
          * 幅と高さからサーフェスの向き分類を返す。

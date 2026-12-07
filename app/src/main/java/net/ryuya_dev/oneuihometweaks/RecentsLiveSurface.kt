@@ -20,6 +20,7 @@ import android.view.SurfaceControl.Transaction
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver.OnPreDrawListener
+import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
@@ -122,6 +123,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     private var lastDrawnValid: Boolean = false
     private var returningToApp: Boolean = false
     private var returnAnimator: ValueAnimator? = null
+    private var returnFadeTargets: kotlin.collections.List<Pair<View, Float>> = emptyList()
     private var updating: Boolean = false
     private var logged: Boolean = false
     private var visualSuspended: Boolean = false
@@ -693,13 +695,43 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
             sourceHeight = src.height(),
         )
 
+        val currentRoot = root
+        val fadeTargets =
+            if (currentRoot != null) collectReturnFadeTargets(currentRoot, blur.backdropViews())
+            else emptyList()
+        returnFadeTargets = fadeTargets
         returningToApp = true
         val animTx = Transaction()
         val animCrop = Rect()
 
-        fun applyReturnFrame(fraction: Float) {
+        fun applyReturnFrame(linearFraction: Float) {
             if (!appSc.isValid) return
-            val frame = RecentsLiveReturnGeometry.interpolate(start, fraction)
+            val clamped = linearFraction.coerceIn(0f, 1f)
+            val positionProgress =
+                when {
+                    clamped <= 0f -> 0f
+                    clamped >= 1f -> 1f
+                    else -> RETURN_POSITION_INTERPOLATOR.getInterpolation(clamped)
+                }
+            val cornerProgress =
+                when {
+                    clamped <= 0f -> 0f
+                    clamped >= 1f -> 1f
+                    else -> RETURN_CORNER_INTERPOLATOR.getInterpolation(positionProgress)
+                }
+            val recentsAlpha =
+                when {
+                    clamped <= 0f -> 1f
+                    clamped >= 1f -> 0f
+                    else -> RecentsLiveReturnGeometry.computeRecentsAlpha(clamped)
+                }
+            val frame =
+                RecentsLiveReturnGeometry.interpolate(
+                    start = start,
+                    positionProgress = positionProgress,
+                    cornerProgress = cornerProgress,
+                    recentsAlpha = recentsAlpha,
+                )
             animCrop.set(frame.cropLeft, frame.cropTop, frame.cropRight, frame.cropBottom)
             animTx.setScale(appSc, frame.scaleX, frame.scaleY)
                 .setPosition(appSc, frame.translateX, frame.translateY)
@@ -709,7 +741,12 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
             runCatching { rawCornerRadius.invoke(animTx, appSc, frame.cornerRadius) }
             if (recentsSc.isValid) {
                 runCatching { relativeLayer.invoke(animTx, appSc, recentsSc, 1) }
-                animTx.setAlpha(recentsSc, frame.recentsAlpha)
+                // recentsSc 自体の alpha を落とすと子である背景ブラーまで 250ms で消えて四隅に生壁紙が透けるため、
+                // recentsSc は不透明に保ち、背景ブラー以外の UI ビューだけをフェードする。
+                animTx.setAlpha(recentsSc, 1f)
+            }
+            for ((view, initialAlpha) in fadeTargets) {
+                view.alpha = initialAlpha * frame.recentsAlpha
             }
             animTx.apply()
         }
@@ -721,6 +758,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
             applyReturnFrame(0f)
         }.onFailure { error ->
             returningToApp = false
+            restoreReturnFadeTargets()
             animTx.close()
             HookEntry.log("RECENTS_LIVE_RETURN_START_ERROR $error")
             return false
@@ -728,8 +766,8 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
 
         var canceled = false
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = RETURN_ANIMATION_DURATION_MS
-            interpolator = RETURN_INTERPOLATOR
+            duration = RecentsLiveReturnGeometry.RETURN_ANIMATION_DURATION_MS
+            interpolator = RETURN_LINEAR_INTERPOLATOR
             addUpdateListener { anim ->
                 if (!canceled) {
                     runCatching { applyReturnFrame(anim.animatedValue as Float) }
@@ -751,6 +789,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
                                 runCatching { applyReturnFrame(1f) }
                             }
                         } finally {
+                            restoreReturnFadeTargets()
                             animTx.close()
                         }
                         if (!canceled) {
@@ -809,8 +848,8 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
             returnAnimator = null
             returningToApp = false
             activeReturnAnim.cancel()
-            // 拡大復帰アニメの途中でホーム等へ割り込まれた場合、フェード中だった
-            // recentsLeash の透明度を即座に 1.0 へ戻して暗転・グレー瞬間フラッシュを防ぐ。
+            restoreReturnFadeTargets()
+            // 拡大復帰アニメの途中でホーム等へ割り込まれた場合も recentsLeash を確実に不透明へ保つ。
             val currentRecents = recentsLeash
             if (currentRecents != null && currentRecents.isValid()) {
                 runCatching {
@@ -819,6 +858,8 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
                     }
                 }
             }
+        } else if (returnFadeTargets.isNotEmpty()) {
+            restoreReturnFadeTargets()
         }
         lastDrawnValid = false
         val currentRoot = root
@@ -895,14 +936,53 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         lastFrameKey.reset()
     }
 
+    private fun collectReturnFadeTargets(
+        rootView: View,
+        backdropViews: kotlin.collections.List<View>,
+    ): kotlin.collections.List<Pair<View, Float>> {
+        if (backdropViews.isEmpty()) return emptyList()
+        val protectedAncestors = HashSet<View>()
+        for (backdrop in backdropViews) {
+            var current: View? = backdrop
+            var guard = 0
+            while (current != null && guard++ < 64) {
+                protectedAncestors.add(current)
+                if (current === rootView) break
+                current = current.parent as? View
+            }
+        }
+        val targets = ArrayList<Pair<View, Float>>()
+        for (ancestor in protectedAncestors) {
+            if (ancestor !is ViewGroup) continue
+            for (i in 0 until ancestor.childCount) {
+                val child = ancestor.getChildAt(i)
+                if (child !in protectedAncestors && child.visibility == View.VISIBLE) {
+                    targets.add(child to child.alpha)
+                }
+            }
+        }
+        return targets
+    }
+
+    private fun restoreReturnFadeTargets() {
+        val targets = returnFadeTargets
+        returnFadeTargets = emptyList()
+        for ((view, initialAlpha) in targets) {
+            runCatching { view.alpha = initialAlpha }
+        }
+    }
+
     fun uninstall() {
         clear(immediate = true)
         drawHook.unhook()
     }
 
     companion object {
-        private const val RETURN_ANIMATION_DURATION_MS = 220L
         private const val COMMIT_WAIT_TIMEOUT_MS = 50L
-        private val RETURN_INTERPOLATOR = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+        private val RETURN_LINEAR_INTERPOLATOR = LinearInterpolator()
+        // One UI Home (HighEndOpenParams / TaskValueCalculator) 標準のタスク起動カーブ。
+        private val RETURN_POSITION_INTERPOLATOR = PathInterpolator(0.33f, 0.0f, 0.2f, 1.0f)
+        // One UI Home (HighEndOpenParams / ValueBaseCalculator) 標準の角丸補間カーブ。
+        private val RETURN_CORNER_INTERPOLATOR = PathInterpolator(0.94f, 0.0f, 0.78f, 0.62f)
     }
 }

@@ -80,4 +80,47 @@ class RecentsLiveReturnGeometryTest {
         assertEquals(0f, fEnd.cornerRadius, 0f)
         assertEquals(0f, fEnd.recentsAlpha, 0f)
     }
+
+    @Test
+    fun computeRecentsAlphaMatchesOneUiTaskLaunchFadeWindow() {
+        // 開始〜50ms (250ms の 20%) までは完全不透明 (1.0f) を維持する。
+        assertEquals(1f, RecentsLiveReturnGeometry.computeRecentsAlpha(0f), 1e-5f)
+        assertEquals(1f, RecentsLiveReturnGeometry.computeRecentsAlpha(50f / 350f), 1e-5f)
+
+        // 中間点 150ms (50ms〜250ms のちょうど半分) で 0.5f になる。
+        assertEquals(0.5f, RecentsLiveReturnGeometry.computeRecentsAlpha(150f / 350f), 1e-4f)
+
+        // 250ms 以降は 0.0f に張り付く。
+        assertEquals(0f, RecentsLiveReturnGeometry.computeRecentsAlpha(250f / 350f), 1e-5f)
+        assertEquals(0f, RecentsLiveReturnGeometry.computeRecentsAlpha(1f), 1e-5f)
+        assertEquals(0f, RecentsLiveReturnGeometry.computeRecentsAlpha(Float.NaN), 1e-5f)
+    }
+
+    @Test
+    fun interpolateSupportsIndependentPositionCornerAndAlphaProgress() {
+        val start = RecentsLiveReturnStart(
+            scaleX = 0.5f,
+            scaleY = 0.5f,
+            translateX = 1000f,
+            translateY = 400f,
+            cropLeft = 0,
+            cropTop = 0,
+            cropRight = 1440,
+            cropBottom = 3120,
+            cornerRadius = 80f,
+            sourceWidth = 1440,
+            sourceHeight = 3120,
+        )
+
+        val frame = RecentsLiveReturnGeometry.interpolate(
+            start = start,
+            positionProgress = 0.5f,
+            cornerProgress = 0.1f,
+            recentsAlpha = 0.8f,
+        )
+        assertEquals(0.75f, frame.scaleX, 1e-5f)
+        assertEquals(500f, frame.translateX, 1e-4f)
+        assertEquals(72f, frame.cornerRadius, 1e-4f)
+        assertEquals(0.8f, frame.recentsAlpha, 1e-5f)
+    }
 }

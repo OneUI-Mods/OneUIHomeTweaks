@@ -257,6 +257,9 @@ class RecentsLiveBlur(loader: ClassLoader?) {
             relativeLayer.invoke(tx, effectLayer, appLeash, -1)
             tx.setAlpha(effectLayer!!, RecentsLiveBlurState.normalizeBackdropAlpha(blurAlpha))
             showLayer.invoke(tx, effectLayer)
+            // フォルダ復帰用の橋渡しブラーが壁紙直上に残っていれば、Recents 専用ブラー表示と
+            // 同一トランザクションで除去し、二重ブラーと1フレーム抜けを防ぐ。
+            HomeFolderBridgeBlur.detachInTransaction(tx, "recents_live_blur_shown")
             HookEntry.log(
                 "RECENTS_LIVE_BLUR_SEPARATED radius=$blurRadius alpha=$blurAlpha colorCurve=$appliedColorCurve",
             )
@@ -307,6 +310,11 @@ class RecentsLiveBlur(loader: ClassLoader?) {
         }
         return true
     }
+
+    /**
+     * 背景ブラーを保持するネイティブビュー一覧を返す（拡大復帰時のフェード対象から除外するため）。
+     */
+    fun backdropViews(): List<View> = backdrops.mapNotNull { it?.view }
 
     /**
      * `BackgroundBlurDrawable.Aggregator.onPreDraw()` が次フレームで確実に走るよう背景ビューを無効化する。
