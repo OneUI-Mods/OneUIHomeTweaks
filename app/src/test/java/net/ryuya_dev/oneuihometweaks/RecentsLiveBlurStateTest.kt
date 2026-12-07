@@ -58,22 +58,75 @@ class RecentsLiveBlurStateTest {
     }
 
     @Test
-    fun resumeAfterSuspendReappliesBothSuppressionAndLayer() {
+    fun resumeAfterSuspendDefersLayerShowAndOffscreenDefersLayerHideToNextFrame() {
         val state = RecentsLiveBlurState()
         assertTrue(state.beginPreDrawSuppression())
-        state.beginApply()
-        state.beginRestore()
+        val firstApply = state.beginApply()
+        assertFalse(firstApply.suppressNative)
+        assertTrue(firstApply.showLayer)
+        assertFalse(firstApply.deferShowLayer)
 
-        // 一時停止からライブ描画へ復帰した際は、ネイティブ抑制とレイヤー表示を両方やり直す。
+        // onPreDraw 通過後の画面外退避では、ネイティブブラーを先に復元し独自レイヤー非表示を fn+1 へ遅延する。
+        val deferredRestore = state.beginRestore(deferLayerHide = true)
+        assertTrue(deferredRestore.restoreNative)
+        assertFalse(deferredRestore.hideLayer)
+        assertTrue(deferredRestore.deferHideLayer)
+        assertFalse(state.nativeSuppressed)
+        assertTrue(state.layerShown)
+        assertEquals(RecentsLiveBlurState.PendingLayerOp.HIDE_NEXT_FRAME, state.pendingLayerOp)
+
+        // fn+1 の先頭で遅延非表示を確定すると、ネイティブブラーと原子的に切り替わる。
+        assertTrue(state.commitDeferredHide())
+        assertFalse(state.commitDeferredHide())
+        assertFalse(state.layerShown)
+        assertEquals(RecentsLiveBlurState.PendingLayerOp.NONE, state.pendingLayerOp)
+
+        // 画面内へ再復帰したフレームの draw() ではネイティブ抑制のみ先行し、独自レイヤー表示を fn+1 へ遅延する。
         val resumeApply = state.beginApply()
         assertTrue(resumeApply.suppressNative)
-        assertTrue(resumeApply.showLayer)
+        assertFalse(resumeApply.showLayer)
+        assertTrue(resumeApply.deferShowLayer)
         assertTrue(state.nativeSuppressed)
+        assertFalse(state.layerShown)
+        assertEquals(RecentsLiveBlurState.PendingLayerOp.SHOW_NEXT_FRAME, state.pendingLayerOp)
+
+        // 同一フレーム内で再度 apply されても二重スケジュールしない。
+        val dupApply = state.beginApply()
+        assertFalse(dupApply.suppressNative)
+        assertFalse(dupApply.showLayer)
+        assertFalse(dupApply.deferShowLayer)
+
+        // fn+1 の先頭で遅延表示を確定する。
+        assertTrue(state.commitDeferredShow())
+        assertFalse(state.commitDeferredShow())
         assertTrue(state.layerShown)
+        assertEquals(RecentsLiveBlurState.PendingLayerOp.NONE, state.pendingLayerOp)
 
         state.reset()
         assertFalse(state.nativeSuppressed)
         assertFalse(state.layerShown)
+        assertEquals(RecentsLiveBlurState.PendingLayerOp.NONE, state.pendingLayerOp)
+    }
+
+    @Test
+    fun immediateResumeCancelsPendingDeferredHideWithoutDoubleBlur() {
+        val state = RecentsLiveBlurState()
+        assertTrue(state.beginPreDrawSuppression())
+        state.beginApply()
+
+        // 画面外退避で fn+1 の非表示を予約した直後、fn+1 到来前にライブ描画へ復帰したケース。
+        val deferredRestore = state.beginRestore(deferLayerHide = true)
+        assertTrue(deferredRestore.deferHideLayer)
+        assertTrue(state.layerShown)
+
+        val quickResume = state.beginApply()
+        assertTrue(quickResume.suppressNative)
+        assertFalse(quickResume.showLayer)
+        assertFalse(quickResume.deferShowLayer)
+        assertTrue(state.layerShown)
+        assertEquals(RecentsLiveBlurState.PendingLayerOp.NONE, state.pendingLayerOp)
+        // 古い遅延非表示はキャンセル済みなので発火しない。
+        assertFalse(state.commitDeferredHide())
     }
 
     @Test

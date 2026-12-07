@@ -628,14 +628,15 @@ class RecentsLiveTileHooks {
                                             v!!,
                                             if (copy == null) original else copy!!,
                                         )
-                                    if (navigation!!.consume) p.setResult(true)
-                                    if (navigation!!.command != 0) {
-                                        if (!navigation!!.consume) {
-                                            if (copy == null) copy = MotionEvent.obtain(original)
-                                            copy.setAction(MotionEvent.ACTION_CANCEL)
-                                        }
+                                    if (navigation!!.cancelChild) {
+                                        if (copy == null) copy = MotionEvent.obtain(original)
+                                        copy.setAction(MotionEvent.ACTION_CANCEL)
+                                    } else if (navigation.consume) {
+                                        p.setResult(true)
+                                    }
+                                    if (navigation.command != 0) {
                                         p.setObjectExtra("liveNavigationHome", ss)
-                                        p.setObjectExtra("liveNavigationKey", navigation!!.command)
+                                        p.setObjectExtra("liveNavigationKey", navigation.command)
                                     }
                                     if (copy != null) {
                                         p.setObjectExtra("liveRawEvent", copy)

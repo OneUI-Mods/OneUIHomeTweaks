@@ -201,15 +201,48 @@ class RecentsLiveBlur(loader: ClassLoader?) {
         return !backdrops.isEmpty() && (effectLayer == null || effectLayer!!.isValid())
     }
 
+    /**
+     * ライブカード描画フレームへ背景ブラー分離を適用する。
+     *
+     * 事前に [suppressNativeBlur] が済んでいれば同一フレームで独自ブラーレイヤーを表示する。
+     * `onPreDraw` 通過後の復帰で今フレームからネイティブブラーを0化した場合は、
+     * 次フレーム（`fn+1`）で [applyDeferredShow] を実行する必要があるため `true` を返す。
+     */
     @Throws(Exception::class)
-    fun apply(tx: Transaction) {
+    fun apply(tx: Transaction): Boolean {
         check(valid()) { "Native backdrop changed" }
         val action = state.beginApply()
-        if (!action.suppressNative && !action.showLayer) return
+        if (!action.suppressNative && !action.showLayer && !action.deferShowLayer && !action.reanchorToApp) {
+            return false
+        }
         if (action.suppressNative) {
             for (b in backdrops) setRadius.invoke(b!!.drawable, 0)
         }
-        if (action.showLayer && effectLayer != null) {
+        if (action.showLayer) {
+            writeShowLayer(tx)
+        } else if (action.reanchorToApp) {
+            val sc = effectLayer
+            val app = appLeash
+            if (sc != null && sc.isValid() && app != null && app.isValid()) {
+                relativeLayer.invoke(tx, sc, app, -1)
+            }
+        }
+        return action.deferShowLayer
+    }
+
+    /**
+     * [apply] で次フレームへ遅延した独自ブラーレイヤー表示を `fn+1` の先頭で適用する。
+     */
+    @Throws(Exception::class)
+    fun applyDeferredShow(tx: Transaction): Boolean {
+        if (!valid() || !state.commitDeferredShow()) return false
+        writeShowLayer(tx)
+        return true
+    }
+
+    @Throws(Exception::class)
+    private fun writeShowLayer(tx: Transaction) {
+        if (effectLayer != null) {
             cropLayer.invoke(tx, effectLayer, viewport)
             setBackgroundBlur.invoke(tx, effectLayer, blurRadius)
             val curve = blurColorCurve
@@ -227,14 +260,14 @@ class RecentsLiveBlur(loader: ClassLoader?) {
             HookEntry.log(
                 "RECENTS_LIVE_BLUR_SEPARATED radius=$blurRadius alpha=$blurAlpha colorCurve=$appliedColorCurve",
             )
-        } else if (action.showLayer) {
+        } else {
             HookEntry.log("RECENTS_LIVE_BLUR_SEPARATED radius=$blurRadius")
         }
     }
 
     @Throws(Exception::class)
     fun restore(tx: Transaction?) {
-        val action = state.beginRestore()
+        val action = state.beginRestore(deferLayerHide = false)
         if (!action.restoreNative && !action.hideLayer) return
         if (action.restoreNative) {
             for (b in backdrops) if (b!!.view!!.getBackground() === b!!.drawable)
@@ -245,8 +278,63 @@ class RecentsLiveBlur(loader: ClassLoader?) {
         }
     }
 
+    /**
+     * `onPreDraw` 通過後の一時退避（オフスクリーン等）でネイティブブラーを先行復元し、
+     * 独自レイヤーの非表示をネイティブ復元が効く次フレーム（`fn+1`）へ遅延させる。
+     *
+     * 次フレームで [applyDeferredHide] の実行が必要な場合は `true` を返す。
+     */
+    @Throws(Exception::class)
+    fun restoreDeferred(tx: Transaction?): Boolean {
+        val action = state.beginRestore(deferLayerHide = true)
+        if (action.restoreNative) {
+            for (b in backdrops) if (b!!.view!!.getBackground() === b!!.drawable)
+                setRadius.invoke(b!!.drawable, b!!.radius)
+        }
+        // suspendVisual では appLeash は alpha=0 のまま有効 (shown) に保たれるため、
+        // 相対レイヤーの Z 参照（appLeash, z=-1）を維持したまま fn+1 の hideLayer を待つ。
+        return action.deferHideLayer
+    }
+
+    /**
+     * [restoreDeferred] で次フレームへ遅延した独自ブラーレイヤー非表示を `fn+1` の先頭で適用する。
+     */
+    @Throws(Exception::class)
+    fun applyDeferredHide(tx: Transaction): Boolean {
+        if (!state.commitDeferredHide()) return false
+        if (effectLayer != null && effectLayer!!.isValid()) {
+            hideLayer.invoke(tx, effectLayer)
+        }
+        return true
+    }
+
+    /**
+     * `BackgroundBlurDrawable.Aggregator.onPreDraw()` が次フレームで確実に走るよう背景ビューを無効化する。
+     */
+    fun invalidateBackdrops() {
+        for (b in backdrops) {
+            b?.view?.invalidate()
+        }
+    }
+
+    /**
+     * ライブカード拡大復帰で `appLeash` を `recentsLeash` の手前 (`z=+1`) へ持ち上げる直前に、
+     * 独自ブラーレイヤーの基準を [anchor]（`recentsLeash`）の奥 (`z=-1`) へ移す。
+     *
+     * これにより、独自ブラーが `appLeash` に引きずられて他カードやボタンを覆い隠すのを防ぐ。
+     */
+    fun reanchorBehind(tx: Transaction, anchor: SurfaceControl?) {
+        val sc = effectLayer
+        if (sc != null && sc.isValid() && state.layerShown && anchor != null && anchor.isValid()) {
+            runCatching { relativeLayer.invoke(tx, sc, anchor, -1) }
+        }
+    }
+
     fun hasActiveEffect(): Boolean =
-        state.nativeSuppressed || state.layerShown || (effectLayer != null && effectLayer!!.isValid())
+        state.nativeSuppressed ||
+            state.layerShown ||
+            state.pendingLayerOp != RecentsLiveBlurState.PendingLayerOp.NONE ||
+            (effectLayer != null && effectLayer!!.isValid())
 
     /**
      * ネイティブブラーの復元と独自エフェクトレイヤーの非表示・除去を、呼び出し元のフレーム同期

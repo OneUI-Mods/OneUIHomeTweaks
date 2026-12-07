@@ -129,6 +129,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     private var viewportHeight: Int = 0
     private var viewportRotation: Int = 0
     private var perspectiveSamples: Int = 0
+    private var blurScheduleGeneration: Int = 0
     private val preDraw: OnPreDrawListener = OnPreDrawListener { this.validateScene() }
 
     private fun validateScene(): Boolean {
@@ -172,13 +173,45 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         if (visualSuspended) return
         val tx = transaction.newInstance()
         val props = forSurface.invoke(tx, appLeash)
-        blur.restore(rawTransaction.get(getTransaction.invoke(tx)) as Transaction?)
+        val raw = rawTransaction.get(getTransaction.invoke(tx)) as Transaction?
+        val deferHide = blur.restoreDeferred(raw)
         setAlpha.invoke(props, 0f)
         schedule.invoke(syncApplier, tx)
+        if (deferHide) {
+            blur.invalidateBackdrops()
+            scheduleNextFrameBlurOp(show = false)
+        }
         visualSuspended = true
         lastDrawnValid = false
         lastFrameKey.reset()
         HookEntry.log(reason)
+    }
+
+    /**
+     * `BackgroundBlurDrawable.Aggregator.onPreDraw()` が次フレーム（`fn+1`）で新しいブラー半径を
+     * 確定させるタイミングに合わせて、独自ブラーレイヤーの表示／非表示トランザクションを同期適用する。
+     */
+    private fun scheduleNextFrameBlurOp(show: Boolean) {
+        val targetRoot = root ?: return
+        val generation = ++blurScheduleGeneration
+        targetRoot.postOnAnimation {
+            if (generation != blurScheduleGeneration || returningToApp) return@postOnAnimation
+            val currentRoot = root ?: return@postOnAnimation
+            val currentApplier = syncApplier ?: return@postOnAnimation
+            if (!currentRoot.isAttachedToWindow() || !currentRoot.isShown()) return@postOnAnimation
+            try {
+                val tx = transaction.newInstance()
+                val raw = rawTransaction.get(getTransaction.invoke(tx)) as Transaction
+                val applied = if (show) blur.applyDeferredShow(raw) else blur.applyDeferredHide(raw)
+                if (applied) {
+                    schedule.invoke(currentApplier, tx)
+                    blur.invalidateBackdrops()
+                    currentRoot.invalidate()
+                }
+            } catch (error: Throwable) {
+                HookEntry.log("RECENTS_LIVE_BLUR_DEFERRED_ERROR $error")
+            }
+        }
     }
 
     private val clear: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -423,9 +456,12 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         }
         syncApplier = applier.newInstance(root)
         releaseCheck.invoke(targets, syncApplier)
-        // 初回 draw() 内の blur.apply(raw) でネイティブブラーの0化と syncApplier.scheduleApply(tx) を
-        // 同時に実行することで、両方とも同じ次フレーム (Frame N+1) で原子的に切り替わり、
-        // 入場時の1フレーム無ブラー生壁紙フラッシュと二重ブラーを同時に防ぐ。
+        // 初回フレームの BackgroundBlurDrawable.Aggregator.onPreDraw() より前にネイティブブラーを0化しておき、
+        // 同一フレーム (Frame N) の draw() で OneUiRecentsWallpaperBlur を表示することで、
+        // 入場時の1フレーム二重ブラーと無ブラー生壁紙フラッシュを両方ゼロにする。
+        if (scene!!.isShown()) {
+            blur.suppressNativeBlur()
+        }
         // ルート全体のDisplayList再構築を避け、対象カードのみ無効化して初回描画を最短化する。
         scene!!.invalidate()
         HookEntry.log(
@@ -556,13 +592,20 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         sourceClipPath.transform(localToSourceMatrix)
         sourceClipPath.computeBounds(cropBounds, true)
         sourceRectF.set(source!!)
-        if (!cropBounds.intersect(sourceRectF)) return RecentsLiveSurface.Draw.INVALID
+        if (!cropBounds.intersect(sourceRectF)) {
+            suspendVisual("RECENTS_LIVE_OFFSCREEN_CROP app continues drawing")
+            return RecentsLiveSurface.Draw.SNAPSHOT
+        }
         sourceCropRect.set(
             max(source!!.left, (floor(cropBounds.left)).toInt()),
             max(source!!.top, (floor(cropBounds.top)).toInt()),
             min(source!!.right, (ceil(cropBounds.right)).toInt()),
             min(source!!.bottom, (ceil(cropBounds.bottom)).toInt()),
         )
+        if (sourceCropRect.isEmpty) {
+            suspendVisual("RECENTS_LIVE_OFFSCREEN_CROP app continues drawing")
+            return RecentsLiveSurface.Draw.SNAPSHOT
+        }
         for (corner in rr) if (!java.lang.Float.isFinite(corner) || abs(corner - rr[0]) > .1)
             return RecentsLiveSurface.Draw.INVALID
         if (!global.invert(inverseGlobalMatrix)) return RecentsLiveSurface.Draw.INVALID
@@ -583,8 +626,12 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         show.invoke(props)
         val raw: Transaction? = rawTransaction.get(getTransaction.invoke(tx)) as Transaction?
         relativeLayer.invoke(raw, appLeash, recentsLeash, -1)
-        blur.apply(raw!!)
+        val deferShow = blur.apply(raw!!)
         schedule.invoke(syncApplier, tx)
+        if (deferShow) {
+            blur.invalidateBackdrops()
+            scheduleNextFrameBlurOp(show = true)
+        }
         leashMatrix.getValues(lastLeashValues)
         lastCropRect.set(sourceCropRect)
         lastCornerRadius = radiusPx
@@ -667,8 +714,12 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
             animTx.apply()
         }
 
-        // タップ直後の同一フレームから appLeash を Recents の上へ持ち上げ、穴露出を完全に遮断する。
-        runCatching { applyReturnFrame(0f) }.onFailure { error ->
+        // タップ直後の同一フレームで独自ブラーを recentsLeash の奥 (z=-1) に留めたまま
+        // appLeash のみを Recents の手前 (z=+1) へ持ち上げ、他カード消失と穴露出を両方防ぐ。
+        runCatching {
+            blur.reanchorBehind(animTx, recentsSc)
+            applyReturnFrame(0f)
+        }.onFailure { error ->
             returningToApp = false
             animTx.close()
             HookEntry.log("RECENTS_LIVE_RETURN_START_ERROR $error")
@@ -752,11 +803,22 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     }
 
     fun clear(immediate: Boolean = false, ensureFrameSync: Boolean = false) {
+        blurScheduleGeneration++
         val activeReturnAnim = returnAnimator
         if (activeReturnAnim != null) {
             returnAnimator = null
             returningToApp = false
             activeReturnAnim.cancel()
+            // 拡大復帰アニメの途中でホーム等へ割り込まれた場合、フェード中だった
+            // recentsLeash の透明度を即座に 1.0 へ戻して暗転・グレー瞬間フラッシュを防ぐ。
+            val currentRecents = recentsLeash
+            if (currentRecents != null && currentRecents.isValid()) {
+                runCatching {
+                    Transaction().use { tx ->
+                        tx.setAlpha(currentRecents, 1f).apply()
+                    }
+                }
+            }
         }
         lastDrawnValid = false
         val currentRoot = root
