@@ -1,0 +1,163 @@
+package net.ryuya_dev.oneuihometweaks
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * [WallpaperTransitionGeometry] の回転追従ピボット計算と Recents 壁紙クロップ補正を検証する単体テスト。
+ */
+class WallpaperTransitionGeometryTest {
+    @Test
+    fun portraitBoundsOnPortraitDisplayCentersPivotCleanly() {
+        val bounds = WallpaperTransitionGeometry.resolveActiveBounds(
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 1440,
+            stockBottom = 3120,
+            displayWidth = 1440,
+            displayHeight = 3120,
+        )
+        assertEquals(WallpaperBounds(0, 0, 1440, 3120), bounds)
+
+        val transform = WallpaperTransitionGeometry.computeScaleTransform(1.4f, bounds)
+        assertFalse(transform.isIdentity)
+        assertEquals(1.4f, transform.scale, 1e-6f)
+        // ピボット (720, 1560): tx = 720 * (1 - 1.4) = -288, ty = 1560 * (1 - 1.4) = -624
+        assertEquals(-288f, transform.translateX, 1e-4f)
+        assertEquals(-624f, transform.translateY, 1e-4f)
+
+        // 右端・下端が画面外まで覆い、黒帯が生じないこと。
+        val mappedLeft = transform.translateX
+        val mappedRight = 1440f * transform.scale + transform.translateX
+        val mappedTop = transform.translateY
+        val mappedBottom = 3120f * transform.scale + transform.translateY
+        assertTrue(mappedLeft <= 0f)
+        assertTrue(mappedRight >= 1440f)
+        assertTrue(mappedTop <= 0f)
+        assertTrue(mappedBottom >= 3120f)
+    }
+
+    @Test
+    fun staleLandscapeBoundsAfterPortraitRotationFollowsPortraitDisplay() {
+        // 横向きアプリ (3120x1440) から縦向きホーム (1440x3120) へ回転完了した直後の状態を再現する。
+        val bounds = WallpaperTransitionGeometry.resolveActiveBounds(
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 3120,
+            stockBottom = 1440,
+            displayWidth = 1440,
+            displayHeight = 3120,
+        )
+        assertEquals(WallpaperBounds(0, 0, 1440, 3120), bounds)
+
+        val transform = WallpaperTransitionGeometry.computeScaleTransform(1.4f, bounds)
+        // 純正の古い横向きピボット (1560, 720) だと右端が 1392 < 1440 となり 48px の黒帯が出るが、
+        // 補正後は縦向き中心 (720, 1560) となるため右端は 1728 >= 1440 で完全に覆われる。
+        val mappedRight = 1440f * transform.scale + transform.translateX
+        val mappedBottom = 3120f * transform.scale + transform.translateY
+        assertEquals(1728f, mappedRight, 1e-3f)
+        assertEquals(3744f, mappedBottom, 1e-3f)
+        assertEquals(-288f, transform.translateX, 1e-4f)
+        assertEquals(-624f, transform.translateY, 1e-4f)
+    }
+
+    @Test
+    fun stalePortraitBoundsDuringLandscapeSwipeFollowsLandscapeDisplay() {
+        // 横向きアプリを閉じ始めた瞬間（まだ横画面 3120x1440）に縦向き rootView 矩形が渡されたケース。
+        val bounds = WallpaperTransitionGeometry.resolveActiveBounds(
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 1440,
+            stockBottom = 3120,
+            displayWidth = 3120,
+            displayHeight = 1440,
+        )
+        assertEquals(WallpaperBounds(0, 0, 3120, 1440), bounds)
+
+        val transform = WallpaperTransitionGeometry.computeScaleTransform(1.3f, bounds)
+        assertEquals(-468f, transform.translateX, 1e-3f)
+        assertEquals(-216f, transform.translateY, 1e-3f)
+        assertTrue(3120f * transform.scale + transform.translateX >= 3120f)
+        assertTrue(1440f * transform.scale + transform.translateY >= 1440f)
+    }
+
+    @Test
+    fun emptyStockBoundsFallsBackToLiveDisplayBounds() {
+        // rootView.getLocalVisibleRect が空 Rect(0, 0, 0, 0) を返したケース。
+        val bounds = WallpaperTransitionGeometry.resolveActiveBounds(
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 0,
+            stockBottom = 0,
+            displayWidth = 1440,
+            displayHeight = 3120,
+        )
+        assertEquals(WallpaperBounds(0, 0, 1440, 3120), bounds)
+    }
+
+    @Test
+    fun unavailableDisplayFallsBackToValidStockBounds() {
+        val bounds = WallpaperTransitionGeometry.resolveActiveBounds(
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 1080,
+            stockBottom = 2340,
+            displayWidth = 0,
+            displayHeight = 0,
+        )
+        assertEquals(WallpaperBounds(0, 0, 1080, 2340), bounds)
+    }
+
+    @Test
+    fun nearUnitScaleSnapsToExactIdentityTransform() {
+        val bounds = WallpaperBounds(0, 0, 1440, 3120)
+        val exact = WallpaperTransitionGeometry.computeScaleTransform(1.0f, bounds)
+        assertTrue(exact.isIdentity)
+        assertEquals(1.0f, exact.scale, 0f)
+        assertEquals(0f, exact.translateX, 0f)
+        assertEquals(0f, exact.translateY, 0f)
+
+        val near = WallpaperTransitionGeometry.computeScaleTransform(1.0004f, bounds)
+        assertTrue(near.isIdentity)
+        assertEquals(0f, near.translateX, 0f)
+        assertEquals(0f, near.translateY, 0f)
+
+        val invalid = WallpaperTransitionGeometry.computeScaleTransform(Float.NaN, bounds)
+        assertTrue(invalid.isIdentity)
+    }
+
+    @Test
+    fun currentCropRectClampsToLiveDisplayAndPreventsNegativeCoordinates() {
+        // 拡大中 (scale = 1.4) かつ古い横向き bounds でも、現在縦向きディスプレイ境界内に収まること。
+        val crop = WallpaperTransitionGeometry.computeCurrentCropRect(
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 3120,
+            stockBottom = 1440,
+            displayWidth = 1440,
+            displayHeight = 3120,
+            scale = 1.4f,
+        )
+        assertEquals(0f, crop.left, 1e-4f)
+        assertEquals(0f, crop.top, 1e-4f)
+        assertEquals(1440f, crop.right, 1e-4f)
+        assertEquals(3120f, crop.bottom, 1e-4f)
+
+        // 縮小 (scale = 0.5) の場合は中央の縮小領域をそのまま維持すること。
+        val shrunk = WallpaperTransitionGeometry.computeCurrentCropRect(
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 1440,
+            stockBottom = 3120,
+            displayWidth = 1440,
+            displayHeight = 3120,
+            scale = 0.5f,
+        )
+        assertEquals(360f, shrunk.left, 1e-4f)
+        assertEquals(780f, shrunk.top, 1e-4f)
+        assertEquals(1080f, shrunk.right, 1e-4f)
+        assertEquals(2340f, shrunk.bottom, 1e-4f)
+    }
+}

@@ -772,6 +772,9 @@ class HookEntry : XposedModule() {
             if (BuildConfig.LAUNCHER_SPRING_ALPHA_CACHE) {
                 LauncherSpringAlphaCache.install(app, p.classLoader)
             }
+            if (BuildConfig.LAUNCHER_WALLPAPER_TRANSITION_OPT) {
+                LauncherWallpaperTransitionHooks.install(app, p.classLoader)
+            }
             if (BuildConfig.LAUNCHER_SPRING_REPLAY_PROBE && !BuildConfig.LAUNCHER_DETACHED_CLOSING_SPRING &&
                 Build.VERSION.SDK_INT >= 35
             ) {

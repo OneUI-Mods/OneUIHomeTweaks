@@ -34,8 +34,8 @@ android {
         applicationId = "net.ryuya_dev.oneuihometweaks"
         minSdk = 35
         targetSdk = 37
-        versionCode = 390
-        versionName = "0.21.323"
+        versionCode = 391
+        versionName = "0.21.324"
         externalNativeBuild {
             cmake {
                 abiFilters("arm64-v8a")
@@ -278,6 +278,12 @@ android {
             "LAUNCHER_SPRING_ALPHA_CACHE",
             providers.gradleProperty("launcherSpringAlphaCache").map { (it == "true").toString() }
                 .getOrElse("false"),
+        )
+        buildConfigField(
+            "boolean",
+            "LAUNCHER_WALLPAPER_TRANSITION_OPT",
+            providers.gradleProperty("launcherWallpaperTransitionOpt").map { (it == "true").toString() }
+                .getOrElse("true"),
         )
         buildConfigField(
             "boolean",
