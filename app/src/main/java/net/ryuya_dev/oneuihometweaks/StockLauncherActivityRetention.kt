@@ -15,7 +15,10 @@ import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
 internal object StockLauncherActivityRetention {
     const val HOME_KEY = "keep_home_activity"
     const val RECENTS_KEY = "keep_recents_activity"
-    private const val HOME_ACTIVITY = "com.sec.android.app.launcher.activities.LauncherActivity"
+    private val HOME_ACTIVITIES = setOf(
+        "com.sec.android.app.launcher.Launcher",
+        "com.sec.android.app.launcher.activities.LauncherActivity",
+    )
     private const val RECENTS_ACTIVITY = "com.android.quickstep.RecentsActivity"
 
     data class Policy(val home: Boolean = false, val recents: Boolean = false)
@@ -23,6 +26,29 @@ internal object StockLauncherActivityRetention {
     @Volatile var available = false
         private set
     @Volatile var policy = Policy()
+
+    /**
+     * `ActivityInfo`（エイリアス名 `name` と実体クラス名 `targetActivity` の両方）と
+     * タスク種別から、低メモリ回収時に保持すべき対象画面（`"home"` / `"recents"`）を判定する。
+     *
+     * One UI Home の既定ホームは `.activities.LauncherActivity` がエイリアスで
+     * `targetActivity` が `.Launcher` となるため、両方を受け入れる必要がある。
+     */
+    internal fun resolveRetainedScreen(
+        policy: Policy,
+        packageName: String?,
+        activityName: String?,
+        targetActivity: String?,
+        isHome: Boolean,
+        isRecents: Boolean,
+    ): String? {
+        if (packageName != HookEntry.LAUNCHER) return null
+        val isHomeComponent = targetActivity in HOME_ACTIVITIES || activityName in HOME_ACTIVITIES
+        if (policy.home && isHome && isHomeComponent) return "home"
+        val isRecentsComponent = targetActivity == RECENTS_ACTIVITY || activityName == RECENTS_ACTIVITY
+        if (policy.recents && isRecents && isRecentsComponent) return "recents"
+        return null
+    }
 
     fun supportsDevice(): Boolean =
         HookCompatibility.supportsLauncherActivityRetention(Build.VERSION.SDK_INT, Build.FINGERPRINT)
@@ -60,11 +86,14 @@ internal object StockLauncherActivityRetention {
                     owner == null || atm == null || owner !== homeProcess.get(atm)
                 ) return@aroundMethod chain.proceed()
 
-                val screen = when (metadata.targetActivity ?: metadata.name) {
-                    HOME_ACTIVITY -> if (current.home && isHome.invoke(activity) == true) "home" else null
-                    RECENTS_ACTIVITY -> if (current.recents && isRecents.invoke(activity) == true) "recents" else null
-                    else -> null
-                } ?: return@aroundMethod chain.proceed()
+                val screen = resolveRetainedScreen(
+                    policy = current,
+                    packageName = metadata.packageName,
+                    activityName = metadata.name,
+                    targetActivity = metadata.targetActivity,
+                    isHome = isHome.invoke(activity) == true,
+                    isRecents = isRecents.invoke(activity) == true,
+                ) ?: return@aroundMethod chain.proceed()
                 if (Trace.isEnabled()) {
                     Trace.beginSection("OneUI $screen retained during activity reclaim")
                     Trace.endSection()
