@@ -398,6 +398,9 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         }
         syncApplier = applier.newInstance(root)
         releaseCheck.invoke(targets, syncApplier)
+        // 初回フレームのBackgroundBlurDrawable.onPreDraw()より前にネイティブブラーを0へ抑制し、
+        // 同一フレームのdraw()で独自ブラーレイヤーへ切り替えることで1フレームの二重ブラーを防ぐ。
+        blur.suppressNativeBlur()
         // ルート全体のDisplayList再構築を避け、対象カードのみ無効化して初回描画を最短化する。
         scene!!.invalidate()
         HookEntry.log(
