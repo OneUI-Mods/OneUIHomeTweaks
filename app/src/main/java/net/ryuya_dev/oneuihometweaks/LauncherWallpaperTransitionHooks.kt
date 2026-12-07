@@ -125,22 +125,22 @@ internal object LauncherWallpaperTransitionHooks {
         val mainScratchPoint = Point()
         val installed = mutableListOf<ModernHook.Handle>()
 
-        fun readCurrentDisplaySize(out: Point): Boolean {
-            val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY) ?: return false
+        fun readCurrentDisplayMetrics(out: Point): Int? {
+            val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY) ?: return null
+            val rotation = display.rotation
             @Suppress("DEPRECATION")
             display.getRealSize(out)
-            if (out.x > 0 && out.y > 0) return true
+            if (out.x > 0 && out.y > 0) return rotation
             val mode = display.mode
             val physicalW = mode.physicalWidth
             val physicalH = mode.physicalHeight
-            if (physicalW <= 0 || physicalH <= 0) return false
-            val rotation = display.rotation
+            if (physicalW <= 0 || physicalH <= 0) return null
             if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
                 out.set(physicalH, physicalW)
             } else {
                 out.set(physicalW, physicalH)
             }
-            return true
+            return rotation
         }
 
         fun applyTransform(surface: SurfaceControl, transform: WallpaperTransform, useVsync: Boolean) {
@@ -170,14 +170,17 @@ internal object LauncherWallpaperTransitionHooks {
 
                 val onMain = Looper.myLooper() === mainLooper
                 val sizeScratch = if (onMain) mainScratchPoint else Point()
-                val hasDisplaySize = readCurrentDisplaySize(sizeScratch)
-                val activeBounds = WallpaperTransitionGeometry.resolveActiveBounds(
+                val rotation = readCurrentDisplayMetrics(sizeScratch)
+                // RemoteWallpaperAnim リーシュは論理回転中もディスプレイの自然物理座標系で合成されるため、
+                // 回転前の自然サイズを基準にピボットを計算して横向きクローズ時の左端黒帯を防ぐ。
+                val activeBounds = WallpaperTransitionGeometry.resolveNaturalLeashBounds(
                     stockLeft = stockBounds.left,
                     stockTop = stockBounds.top,
                     stockRight = stockBounds.right,
                     stockBottom = stockBounds.bottom,
-                    displayWidth = if (hasDisplaySize) sizeScratch.x else 0,
-                    displayHeight = if (hasDisplaySize) sizeScratch.y else 0,
+                    displayWidth = if (rotation != null) sizeScratch.x else 0,
+                    displayHeight = if (rotation != null) sizeScratch.y else 0,
+                    displayRotation = rotation ?: Surface.ROTATION_0,
                 )
                 val transform = WallpaperTransitionGeometry.computeScaleTransform(scale, activeBounds)
                 val tracing = Trace.isEnabled()
@@ -196,7 +199,7 @@ internal object LauncherWallpaperTransitionHooks {
                 val scale = chain.args[1] as? Float ?: return@aroundMethod chain.proceed()
                 val onMain = Looper.myLooper() === mainLooper
                 val sizeScratch = if (onMain) mainScratchPoint else Point()
-                val hasDisplaySize = readCurrentDisplaySize(sizeScratch)
+                val hasDisplaySize = readCurrentDisplayMetrics(sizeScratch) != null
                 val crop = WallpaperTransitionGeometry.computeCurrentCropRect(
                     stockLeft = stockBounds.left,
                     stockTop = stockBounds.top,

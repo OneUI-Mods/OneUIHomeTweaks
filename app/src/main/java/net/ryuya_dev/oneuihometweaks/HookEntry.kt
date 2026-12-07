@@ -148,7 +148,10 @@ class HookEntry : XposedModule() {
                 " process=" +
                 processName)
         )
-        if (!systemServer && !Arrays.asList<String?>(*ConfigProvider.HOSTS!!).contains(processName)) {
+        if (!systemServer &&
+            !Arrays.asList<String?>(*ConfigProvider.HOSTS!!).contains(processName) &&
+            !MultiplePictureWallpaperHooks.isTargetProcess(processName)
+        ) {
             // No hook runs here, and onHotReloading would refuse. A detached entry lets the framework
             // decline a hot reload before it loads another full generation into this process.
             HookEntry.log("MODULE_DETACHED process=$processName")
@@ -163,6 +166,8 @@ class HookEntry : XposedModule() {
             "com.android.systemui" -> SystemUiCodeRuntime.handOff(param::setSavedInstanceState)
             AuxiliaryHostRuntime.PREVIEW ->
                 AuxiliaryHostRuntime.handOff(param::setSavedInstanceState)
+            MultiplePictureWallpaperHooks.PACKAGE_NAME ->
+                MultiplePictureWallpaperHooks.handOff(param::setSavedInstanceState)
             else -> false
         }
     }
@@ -183,6 +188,8 @@ class HookEntry : XposedModule() {
             "com.android.systemui" -> SystemUiCodeRuntime.resume(state, discardPrevious)
             AuxiliaryHostRuntime.PREVIEW ->
                 AuxiliaryHostRuntime.resume(state, discardPrevious)
+            MultiplePictureWallpaperHooks.PACKAGE_NAME ->
+                MultiplePictureWallpaperHooks.resume(state, discardPrevious)
             else -> error("Unsupported hot-update target ${param.processName}")
         }
     }
@@ -501,6 +508,14 @@ class HookEntry : XposedModule() {
         val olderHome = older && p.packageName == LAUNCHER
         val systemUi = p.packageName == "com.android.systemui"
         if (older && ((!olderHome && !systemUi) || !HomeUnlockMotion.supportsDevice())) return
+        // 任意のライブ壁紙アプリ（MultiplePictureWallpaper）は DexKit や ConfigProvider に依存せず、
+        // 標準 Android SDK の WallpaperService.Engine フックのみを軽量に適用する。
+        if (MultiplePictureWallpaperHooks.shouldAttachToPackage(p.packageName, p.processName)) {
+            if (Process.myUid() / 100000 == 0) {
+                MultiplePictureWallpaperHooks.start()
+            }
+            return
+        }
         if (
             p.packageName != p.processName ||
                 !Arrays.asList<String?>(*ConfigProvider.HOSTS!!).contains(p.packageName)

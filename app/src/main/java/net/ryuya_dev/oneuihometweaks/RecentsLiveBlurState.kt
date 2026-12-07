@@ -76,5 +76,21 @@ internal class RecentsLiveBlurState {
          */
         fun normalizeBackdropAlpha(drawableAlpha: Int): Float =
             (drawableAlpha / 255f).coerceIn(0f, 1f)
+
+        /**
+         * セッション終了時に独自ブラーレイヤーの除去を次フレームの描画トランザクションへ同期すべきか判定する。
+         *
+         * Recents ウィンドウが表示中のままライブカードを解除する場合、即時 `Transaction.apply()` で
+         * エフェクトレイヤーを削除すると、`BackgroundBlurDrawable` のネイティブブラー復元やカード再描画より
+         * 1フレーム早くブラーが消えて生壁紙がフラッシュする。ウィンドウが表示中かつ `syncApplier` が有効な
+         * 場合のみ同期トランザクションを使い、デタッチ済み・非表示・強制終了時は即時解放へフォールバックする。
+         */
+        fun shouldUseSyncedClear(
+            immediate: Boolean,
+            rootAttached: Boolean,
+            rootShown: Boolean,
+            hasSyncApplier: Boolean,
+            hasPendingVisualWork: Boolean,
+        ): Boolean = !immediate && rootAttached && rootShown && hasSyncApplier && hasPendingVisualWork
     }
 }

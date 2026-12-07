@@ -34,8 +34,8 @@ android {
         applicationId = "net.ryuya_dev.oneuihometweaks"
         minSdk = 35
         targetSdk = 37
-        versionCode = 394
-        versionName = "0.21.327"
+        versionCode = 398
+        versionName = "0.21.331"
         externalNativeBuild {
             cmake {
                 abiFilters("arm64-v8a")

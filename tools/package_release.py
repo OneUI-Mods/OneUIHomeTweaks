@@ -53,6 +53,7 @@ def validate(apk, tools):
             "com.sec.android.app.launcher",
             "com.android.systemui",
             "com.samsung.android.app.dressroom",
+            "jp.kamesan.android.multiple_picture_wallpaper_2",
             "system",
         }:
             raise RuntimeError("Unexpected hook scope")

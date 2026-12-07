@@ -327,7 +327,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
 
     @Throws(Exception::class)
     fun bind(manager: Any?, target: View?, closingId: Int): Boolean {
-        clear()
+        clear(immediate = true)
         if (
             target == null ||
                 target.getDisplay() == null ||
@@ -398,9 +398,9 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         }
         syncApplier = applier.newInstance(root)
         releaseCheck.invoke(targets, syncApplier)
-        // 初回フレームのBackgroundBlurDrawable.onPreDraw()より前にネイティブブラーを0へ抑制し、
-        // 同一フレームのdraw()で独自ブラーレイヤーへ切り替えることで1フレームの二重ブラーを防ぐ。
-        blur.suppressNativeBlur()
+        // 初回 draw() 内の blur.apply(raw) でネイティブブラーの0化と syncApplier.scheduleApply(tx) を
+        // 同時に実行することで、両方とも同じ次フレーム (Frame N+1) で原子的に切り替わり、
+        // 入場時の1フレーム無ブラー生壁紙フラッシュと二重ブラーを同時に防ぐ。
         // ルート全体のDisplayList再構築を避け、対象カードのみ無効化して初回描画を最短化する。
         scene!!.invalidate()
         HookEntry.log(
@@ -578,26 +578,73 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         return RecentsLiveSurface.Draw.LIVE
     }
 
-    fun clear() {
-        if (visualSuspended && appLeash != null && appLeash!!.isValid()) {
+    fun clear(immediate: Boolean = false) {
+        val currentRoot = root
+        val currentScene = scene
+        val currentLeash = appLeash
+        val currentApplier = syncApplier
+        val needsAlphaRestore = visualSuspended && currentLeash != null && currentLeash.isValid()
+        val useSyncedClear =
+            RecentsLiveBlurState.shouldUseSyncedClear(
+                immediate = immediate,
+                rootAttached = currentRoot?.isAttachedToWindow() == true,
+                rootShown = currentRoot?.isShown() == true,
+                hasSyncApplier = currentApplier != null,
+                hasPendingVisualWork = blur.hasActiveEffect() || needsAlphaRestore,
+            )
+
+        visualSuspended = false
+        if (currentRoot != null && currentRoot.getViewTreeObserver().isAlive())
+            currentRoot.getViewTreeObserver().removeOnPreDrawListener(preDraw)
+
+        var syncedApplied = false
+        if (useSyncedClear) {
+            var detachedRaw: Transaction? = null
             try {
-                Transaction().use { tx ->
-                    tx.setAlpha(appLeash!!, 1f).apply()
+                val tx = transaction.newInstance()
+                if (needsAlphaRestore) {
+                    val props = forSurface.invoke(tx, currentLeash)
+                    setAlpha.invoke(props, 1f)
                 }
+                val raw = rawTransaction.get(getTransaction.invoke(tx)) as Transaction
+                blur.detachToTransaction(raw)
+                detachedRaw = raw
+                schedule.invoke(currentApplier, tx)
+                syncedApplied = true
             } catch (error: Throwable) {
-                HookEntry.log("RECENTS_LIVE_ALPHA_RESTORE_ERROR " + error)
+                HookEntry.log("RECENTS_LIVE_SYNC_CLEAR_FALLBACK " + error)
+                // detachToTransaction 済みで schedule だけ失敗した場合は、構築済みトランザクションを即時適用してリークを防ぐ。
+                if (detachedRaw != null) {
+                    runCatching { detachedRaw.apply() }
+                    syncedApplied = true
+                }
             }
         }
-        visualSuspended = false
-        if (root != null && root!!.getViewTreeObserver().isAlive())
-            root!!.getViewTreeObserver().removeOnPreDrawListener(preDraw)
-        blur.clear()
+
+        if (!syncedApplied) {
+            if (needsAlphaRestore) {
+                try {
+                    Transaction().use { tx ->
+                        tx.setAlpha(currentLeash!!, 1f).apply()
+                    }
+                } catch (error: Throwable) {
+                    HookEntry.log("RECENTS_LIVE_ALPHA_RESTORE_ERROR " + error)
+                }
+            }
+            blur.clear()
+        }
+
         // クリア時は穴あきカードのみ再描画し、ルート全体のDisplayList破棄を避ける。
-        scene?.invalidate()
+        // 同期トランザクションを積んだ際にカード参照が無い場合のみ、次フレーム発火を保証するためルートを無効化する。
+        if (currentScene != null) {
+            currentScene.invalidate()
+        } else if (syncedApplied) {
+            currentRoot?.invalidate()
+        }
         scene = null
-        root = scene
+        root = null
         recentsLeash = null
-        appLeash = recentsLeash
+        appLeash = null
         source = null
         viewportToLeash = null
         sourceSpace = null
@@ -607,7 +654,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     }
 
     fun uninstall() {
-        clear()
+        clear(immediate = true)
         drawHook.unhook()
     }
 }

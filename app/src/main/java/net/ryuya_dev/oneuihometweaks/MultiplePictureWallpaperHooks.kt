@@ -1,0 +1,523 @@
+package net.ryuya_dev.oneuihometweaks
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BlendMode
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.Rect
+import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
+import android.service.wallpaper.WallpaperService
+import android.view.SurfaceHolder
+import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
+import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
+import java.util.IdentityHashMap
+
+/**
+ * `MultiplePictureWallpaper`（`jp.kamesan.android.multiple_picture_wallpaper_2`）の
+ * 回転・サイズ変更時に発生する 400〜600ms の黒画面フラッシュを解消する任意ホストフック。
+ *
+ * 難読化されたアプリ内部クラスには一切依存せず、Android フレームワーク標準の
+ * `WallpaperService.Engine`・`BaseSurfaceHolder`・`Canvas` / `BaseRecordingCanvas` のみをフックする。
+ *
+ * 安全設計:
+ * - アプリ未インストール時: LSPosed スコープ対象が存在しないため本フックは一切ロードされない。
+ * - アプリが壁紙に設定されていない場合: `WallpaperService.Engine` の `SurfaceHolder` のみを追跡するため、
+ *   設定画面 UI の描画には干渉せず、エンジン未起動時は何も実行しない。
+ * - 単色壁紙や未描画状態: 実ビットマップキャッシュが空のときは一切介入しない。
+ */
+internal object MultiplePictureWallpaperHooks {
+    const val PACKAGE_NAME = "jp.kamesan.android.multiple_picture_wallpaper_2"
+
+    private const val BASE_SURFACE_HOLDER = "com.android.internal.view.BaseSurfaceHolder"
+    private const val BASE_RECORDING_CANVAS = "android.graphics.BaseRecordingCanvas"
+    private const val FALLBACK_LOG_INTERVAL_MS = 1_000L
+
+    private val main = Handler(Looper.getMainLooper())
+    private val holdersLock = Any()
+    private val trackedHolders = IdentityHashMap<SurfaceHolder, HolderState>()
+    private val activeFrame = ThreadLocal<ActiveFrame?>()
+    private val fallbackPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+
+    @Volatile private var started = false
+    @Volatile private var lastFallbackLogMs = 0L
+
+    private data class CachedWallpaper(
+        val bitmap: Bitmap,
+        val key: WallpaperBitmapKey,
+    )
+
+    private class HolderState {
+        val policy = WallpaperResizeCachePolicy()
+        var portrait: CachedWallpaper? = null
+        var landscape: CachedWallpaper? = null
+        var square: CachedWallpaper? = null
+        var latestOrientation: WallpaperSurfaceOrientation? = null
+
+        fun updateCacheIfChanged(canvasWidth: Int, canvasHeight: Int, source: Bitmap) {
+            if (source.isRecycled || source.width <= 1 || source.height <= 1) return
+            val orientation = WallpaperResizeCachePolicy.classifyOrientation(canvasWidth, canvasHeight)
+            val newKey = WallpaperBitmapKey(
+                identityHash = System.identityHashCode(source),
+                generationId = source.generationId,
+                width = source.width,
+                height = source.height,
+            )
+            val existing = when (orientation) {
+                WallpaperSurfaceOrientation.PORTRAIT -> portrait
+                WallpaperSurfaceOrientation.LANDSCAPE -> landscape
+                WallpaperSurfaceOrientation.SQUARE -> square
+            }
+            if (existing != null && existing.key == newKey && !existing.bitmap.isRecycled) {
+                latestOrientation = orientation
+                return
+            }
+            val copied = copyToReusableSoftwareBitmap(source) ?: return
+            val entry = CachedWallpaper(copied, newKey)
+            when (orientation) {
+                WallpaperSurfaceOrientation.PORTRAIT -> portrait = entry
+                WallpaperSurfaceOrientation.LANDSCAPE -> landscape = entry
+                WallpaperSurfaceOrientation.SQUARE -> square = entry
+            }
+            latestOrientation = orientation
+        }
+
+        fun selectFallbackBitmap(targetWidth: Int, targetHeight: Int): Bitmap? {
+            fun validPair(entry: CachedWallpaper?): Pair<Bitmap, Pair<Int, Int>>? {
+                val bmp = entry?.bitmap ?: return null
+                if (bmp.isRecycled || bmp.width <= 1 || bmp.height <= 1) return null
+                return bmp to (bmp.width to bmp.height)
+            }
+            return WallpaperResizeCachePolicy.selectFallbackCandidate(
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+                portrait = validPair(portrait),
+                landscape = validPair(landscape),
+                square = validPair(square),
+                latestOrientation = latestOrientation,
+            )
+        }
+
+        fun clear() {
+            // ハードウェアアクセラレーション描画中の RenderThread 参照と競合しないよう、
+            // 即時 recycle() せず参照を切って GC に解放を委ねる。
+            portrait = null
+            landscape = null
+            square = null
+            latestOrientation = null
+            policy.reset()
+        }
+    }
+
+    private class ActiveFrame(
+        val holder: SurfaceHolder,
+        val state: HolderState,
+        val canvas: Canvas,
+        val width: Int,
+        val height: Int,
+        val nowMs: Long,
+    ) {
+        var drewBitmap: Boolean = false
+        var drewColor: Boolean = false
+        var injectingFallback: Boolean = false
+        var capturedSource: Bitmap? = null
+    }
+
+    /**
+     * 対象壁紙プロセスでフックをインストールする。
+     */
+    fun start() {
+        if (started) return
+        val scope = SystemUiHookScope { HookEntry.log("MPW_HOOK_SCOPE $it") }
+        try {
+            scope.onRetire(::clearAllState)
+            SystemUiHookScopes.bind(scope) {
+                installHooks()
+            }
+            check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
+            started = true
+            HookEntry.log("MPW_RESIZE_FIX_READY pid=${Process.myPid()}")
+        } catch (error: Throwable) {
+            if (!SystemUiHookScopes.tryRetire {}) scope.close()
+            HookEntry.log("MPW_RESIZE_FIX_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}")
+        }
+    }
+
+    /**
+     * ホットリロード世代交代時に現在のフック世代を安全に引退させる。
+     */
+    fun handOff(save: (Array<*>) -> Unit): Boolean = MainThreadReload.run(main) {
+        if (!started) return@run false
+        if (!SystemUiHookScopes.tryRetire { save(arrayOf(PACKAGE_NAME)) }) {
+            return@run false
+        }
+        started = false
+        true
+    }
+
+    /**
+     * ホットリロード後に新しい世代のフックを再インストールする。
+     */
+    fun resume(state: Array<*>, discardPrevious: () -> Unit) {
+        check(state.getOrNull(0) == PACKAGE_NAME)
+        check(MainThreadReload.run(main) {
+            start()
+            discardPrevious()
+            HookEntry.log(
+                "ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
+                    "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}",
+            )
+            true
+        }) { "MultiplePictureWallpaper main thread was unavailable for hook setup" }
+    }
+
+    private fun clearAllState() {
+        synchronized(holdersLock) {
+            trackedHolders.values.forEach { it.clear() }
+            trackedHolders.clear()
+        }
+        activeFrame.remove()
+    }
+
+    private fun getOrCreateState(holder: SurfaceHolder): HolderState = synchronized(holdersLock) {
+        trackedHolders[holder] ?: HolderState().also { trackedHolders[holder] = it }
+    }
+
+    private fun findState(holder: SurfaceHolder): HolderState? = synchronized(holdersLock) {
+        trackedHolders[holder]
+    }
+
+    private fun removeState(holder: SurfaceHolder) {
+        val removed = synchronized(holdersLock) { trackedHolders.remove(holder) }
+        removed?.clear()
+    }
+
+    private fun installHooks() {
+        val engineClass = WallpaperService.Engine::class.java
+        val holderClass = DexSymbols.findClass(BASE_SURFACE_HOLDER, false, engineClass.classLoader)
+
+        // WallpaperService.Engine のライフサイクルをフックし、壁紙用 SurfaceHolder のみを追跡する。
+        ModernHook.findAndHookMethod(
+            engineClass,
+            "onSurfaceCreated",
+            SurfaceHolder::class.java,
+            object : ModernHook.Callback() {
+                override fun beforeHookedMethod(param: ModernHook.Param) {
+                    val holder = param.args[0] as? SurfaceHolder ?: return
+                    getOrCreateState(holder)
+                }
+            },
+        )
+        ModernHook.findAndHookMethod(
+            engineClass,
+            "onSurfaceChanged",
+            SurfaceHolder::class.java,
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            object : ModernHook.Callback() {
+                override fun beforeHookedMethod(param: ModernHook.Param) {
+                    val holder = param.args[0] as? SurfaceHolder ?: return
+                    val width = param.args[2] as? Int ?: return
+                    val height = param.args[3] as? Int ?: return
+                    val state = getOrCreateState(holder)
+                    synchronized(state) {
+                        state.policy.onSurfaceChanged(width, height, SystemClock.uptimeMillis())
+                    }
+                }
+            },
+        )
+        ModernHook.findAndHookMethod(
+            engineClass,
+            "onSurfaceDestroyed",
+            SurfaceHolder::class.java,
+            object : ModernHook.Callback() {
+                override fun afterHookedMethod(param: ModernHook.Param) {
+                    val holder = param.args[0] as? SurfaceHolder ?: return
+                    removeState(holder)
+                }
+            },
+        )
+
+        // BaseSurfaceHolder のロック/アンロックをフックし、1フレーム単位の描画内容を観測する。
+        val lockCallback = object : ModernHook.Callback() {
+            override fun afterHookedMethod(param: ModernHook.Param) {
+                if (param.hasThrowable()) return
+                val holder = param.thisObject as? SurfaceHolder ?: return
+                val canvas = param.getResult() as? Canvas ?: return
+                // WallpaperService.Engine に紐付かない一般の SurfaceView 等は対象外とする。
+                // ホットリロード直後で onSurfaceCreated を未通過の既存エンジンも確実に捕捉する。
+                val state = findState(holder) ?: if (isWallpaperEngineHolder(holder)) {
+                    getOrCreateState(holder)
+                } else {
+                    return
+                }
+                val width = canvas.width
+                val height = canvas.height
+                val nowMs = SystemClock.uptimeMillis()
+                synchronized(state) {
+                    state.policy.onFrameStarted(width, height, nowMs)
+                }
+                activeFrame.set(ActiveFrame(holder, state, canvas, width, height, nowMs))
+            }
+        }
+        ModernHook.findAndHookMethod(holderClass, "lockCanvas", lockCallback)
+        ModernHook.findAndHookMethod(holderClass, "lockCanvas", Rect::class.java, lockCallback)
+        ModernHook.findAndHookMethod(holderClass, "lockHardwareCanvas", lockCallback)
+
+        ModernHook.findAndHookMethod(
+            holderClass,
+            "unlockCanvasAndPost",
+            Canvas::class.java,
+            object : ModernHook.Callback() {
+                override fun beforeHookedMethod(param: ModernHook.Param) {
+                    val frame = activeFrame.get() ?: return
+                    if (frame.holder !== param.thisObject || frame.canvas !== param.args[0]) return
+                    try {
+                        finishObservedFrame(frame)
+                    } catch (error: Throwable) {
+                        HookEntry.log("MPW_FRAME_FINISH_WARN ${error.javaClass.simpleName}: ${error.message}")
+                    } finally {
+                        activeFrame.remove()
+                    }
+                }
+            },
+        )
+
+        // ソフトウェア Canvas とハードウェア RecordingCanvas（BaseRecordingCanvas）の両方をフックする。
+        hookCanvasDrawMethods(Canvas::class.java)
+        runCatching {
+            val baseRecording = DexSymbols.findClass(BASE_RECORDING_CANVAS, false, Canvas::class.java.classLoader)
+            hookCanvasDrawMethods(baseRecording)
+        }.onFailure {
+            HookEntry.log("MPW_RECORDING_CANVAS_WARN ${it.javaClass.simpleName}: ${it.message}")
+        }
+    }
+
+    private fun hookCanvasDrawMethods(canvasClass: Class<*>) {
+        val floatType = Float::class.javaPrimitiveType!!
+        val intType = Int::class.javaPrimitiveType!!
+
+        hookOptionalMethod(
+            canvasClass,
+            "drawBitmap",
+            Bitmap::class.java,
+            floatType,
+            floatType,
+            Paint::class.java,
+        ) { param ->
+            val frame = activeFrame.get() ?: return@hookOptionalMethod
+            if (frame.canvas !== param.thisObject || frame.injectingFallback) return@hookOptionalMethod
+            val bmp = param.args[0] as? Bitmap ?: return@hookOptionalMethod
+            if (bmp.isRecycled || bmp.width <= 1 || bmp.height <= 1) return@hookOptionalMethod
+            val left = param.args[1] as? Float ?: return@hookOptionalMethod
+            val top = param.args[2] as? Float ?: return@hookOptionalMethod
+            val paint = param.args[3] as? Paint
+            recordBitmapDraw(
+                frame = frame,
+                bitmap = bmp,
+                dstLeft = left,
+                dstTop = top,
+                dstRight = left + bmp.width,
+                dstBottom = top + bmp.height,
+                paintAlpha = paint?.alpha ?: 255,
+            )
+        }
+
+        hookOptionalMethod(
+            canvasClass,
+            "drawBitmap",
+            Bitmap::class.java,
+            Rect::class.java,
+            Rect::class.java,
+            Paint::class.java,
+        ) { param ->
+            val frame = activeFrame.get() ?: return@hookOptionalMethod
+            if (frame.canvas !== param.thisObject || frame.injectingFallback) return@hookOptionalMethod
+            val bmp = param.args[0] as? Bitmap ?: return@hookOptionalMethod
+            val dst = param.args[2] as? Rect ?: return@hookOptionalMethod
+            if (bmp.isRecycled || bmp.width <= 1 || bmp.height <= 1) return@hookOptionalMethod
+            val paint = param.args[3] as? Paint
+            recordBitmapDraw(
+                frame = frame,
+                bitmap = bmp,
+                dstLeft = dst.left.toFloat(),
+                dstTop = dst.top.toFloat(),
+                dstRight = dst.right.toFloat(),
+                dstBottom = dst.bottom.toFloat(),
+                paintAlpha = paint?.alpha ?: 255,
+            )
+        }
+
+        hookOptionalMethod(
+            canvasClass,
+            "drawBitmap",
+            Bitmap::class.java,
+            Rect::class.java,
+            RectF::class.java,
+            Paint::class.java,
+        ) { param ->
+            val frame = activeFrame.get() ?: return@hookOptionalMethod
+            if (frame.canvas !== param.thisObject || frame.injectingFallback) return@hookOptionalMethod
+            val bmp = param.args[0] as? Bitmap ?: return@hookOptionalMethod
+            val dst = param.args[2] as? RectF ?: return@hookOptionalMethod
+            if (bmp.isRecycled || bmp.width <= 1 || bmp.height <= 1) return@hookOptionalMethod
+            val paint = param.args[3] as? Paint
+            recordBitmapDraw(
+                frame = frame,
+                bitmap = bmp,
+                dstLeft = dst.left,
+                dstTop = dst.top,
+                dstRight = dst.right,
+                dstBottom = dst.bottom,
+                paintAlpha = paint?.alpha ?: 255,
+            )
+        }
+
+        hookOptionalMethod(
+            canvasClass,
+            "drawBitmap",
+            Bitmap::class.java,
+            Matrix::class.java,
+            Paint::class.java,
+        ) { param ->
+            val frame = activeFrame.get() ?: return@hookOptionalMethod
+            if (frame.canvas !== param.thisObject || frame.injectingFallback) return@hookOptionalMethod
+            val bmp = param.args[0] as? Bitmap ?: return@hookOptionalMethod
+            if (bmp.isRecycled || bmp.width <= 1 || bmp.height <= 1) return@hookOptionalMethod
+            frame.drewBitmap = true
+            val paint = param.args[2] as? Paint
+            if ((paint?.alpha ?: 255) >= 230 && frame.capturedSource == null) {
+                frame.capturedSource = bmp
+            }
+        }
+
+        val colorObserver: (ModernHook.Param) -> Unit = { param ->
+            val frame = activeFrame.get()
+            if (frame != null && frame.canvas === param.thisObject && !frame.injectingFallback) {
+                frame.drewColor = true
+            }
+        }
+        hookOptionalMethod(canvasClass, "drawColor", intType, onBefore = colorObserver)
+        hookOptionalMethod(canvasClass, "drawColor", intType, PorterDuff.Mode::class.java, onBefore = colorObserver)
+        hookOptionalMethod(canvasClass, "drawColor", intType, BlendMode::class.java, onBefore = colorObserver)
+    }
+
+    private fun hookOptionalMethod(
+        owner: Class<*>,
+        name: String,
+        vararg params: Class<*>,
+        onBefore: (ModernHook.Param) -> Unit,
+    ) {
+        val method = runCatching { owner.compatibleDeclaredMethod(name, *params) }.getOrNull() ?: return
+        method.isAccessible = true
+        ModernHook.hookMethod(
+            method,
+            object : ModernHook.Callback() {
+                override fun beforeHookedMethod(param: ModernHook.Param) {
+                    onBefore(param)
+                }
+            },
+        )
+    }
+
+    private fun recordBitmapDraw(
+        frame: ActiveFrame,
+        bitmap: Bitmap,
+        dstLeft: Float,
+        dstTop: Float,
+        dstRight: Float,
+        dstBottom: Float,
+        paintAlpha: Int,
+    ) {
+        frame.drewBitmap = true
+        if (
+            WallpaperResizeCachePolicy.isFullScreenWallpaperCandidate(
+                canvasWidth = frame.width,
+                canvasHeight = frame.height,
+                dstLeft = dstLeft,
+                dstTop = dstTop,
+                dstRight = dstRight,
+                dstBottom = dstBottom,
+                paintAlpha = paintAlpha,
+            )
+        ) {
+            frame.capturedSource = bitmap
+        }
+    }
+
+    private fun finishObservedFrame(frame: ActiveFrame) {
+        val state = frame.state
+        if (frame.drewBitmap) {
+            val captured = frame.capturedSource
+            synchronized(state) {
+                state.policy.onRealBitmapDrawn(frame.width, frame.height)
+                if (captured != null) {
+                    state.updateCacheIfChanged(frame.width, frame.height, captured)
+                }
+            }
+            return
+        }
+        if (!frame.drewColor) return
+
+        val fallbackBitmap = synchronized(state) {
+            if (!state.policy.shouldUseFallback(frame.width, frame.height, frame.nowMs)) {
+                return@synchronized null
+            }
+            state.selectFallbackBitmap(frame.width, frame.height)
+        } ?: return
+
+        if (fallbackBitmap.isRecycled || fallbackBitmap.width <= 1 || fallbackBitmap.height <= 1) return
+
+        val crop = WallpaperResizeCachePolicy.computeCenterCropSrcRect(
+            srcWidth = fallbackBitmap.width,
+            srcHeight = fallbackBitmap.height,
+            dstWidth = frame.width,
+            dstHeight = frame.height,
+        )
+        val srcRect = Rect(crop.left, crop.top, crop.right, crop.bottom)
+        val dstRect = Rect(0, 0, frame.width, frame.height)
+        frame.injectingFallback = true
+        try {
+            frame.canvas.drawBitmap(fallbackBitmap, srcRect, dstRect, fallbackPaint)
+        } finally {
+            frame.injectingFallback = false
+        }
+        if (frame.nowMs - lastFallbackLogMs >= FALLBACK_LOG_INTERVAL_MS) {
+            lastFallbackLogMs = frame.nowMs
+            HookEntry.log(
+                "MPW_RESIZE_FALLBACK surface=${frame.width}x${frame.height} " +
+                    "cached=${fallbackBitmap.width}x${fallbackBitmap.height}",
+            )
+        }
+    }
+
+    private fun copyToReusableSoftwareBitmap(source: Bitmap): Bitmap? = runCatching {
+        if (source.isRecycled) return null
+        val targetConfig = when (source.config) {
+            Bitmap.Config.RGB_565 -> Bitmap.Config.RGB_565
+            else -> Bitmap.Config.ARGB_8888
+        }
+        source.copy(targetConfig, false)
+    }.getOrNull()
+
+    private fun isWallpaperEngineHolder(holder: SurfaceHolder): Boolean =
+        holder.javaClass.name.startsWith("android.service.wallpaper.WallpaperService\$Engine")
+
+    /**
+     * 現在プロセスが本フック対象の `MultiplePictureWallpaper` 自身かを判定する。
+     */
+    fun isTargetProcess(processName: String?): Boolean = processName == PACKAGE_NAME
+
+    /**
+     * 対象アプリが未設定の場合や設定画面など、壁紙エンジン以外の文脈で誤動作しないことを保証する。
+     */
+    fun shouldAttachToPackage(packageName: String?, processName: String?): Boolean =
+        packageName == PACKAGE_NAME && processName == PACKAGE_NAME && Application.getProcessName() == PACKAGE_NAME
+}

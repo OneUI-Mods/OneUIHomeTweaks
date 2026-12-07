@@ -50,6 +50,39 @@ internal object WallpaperTransitionGeometry {
     internal const val IDENTITY_SCALE_EPSILON = 0.0005f
 
     /**
+     * `RemoteWallpaperAnim` リーシュの自然物理座標系（回転前）に一致する有効領域を解決する。
+     *
+     * SurfaceFlinger の `RemoteWallpaperAnim` DisplayArea は `OneHanded` 配下にあり、
+     * 論理ディスプレイが横向き（`ROTATION_90` / `ROTATION_270`、例: `3120x1440`）および
+     * Fixed Rotation で縦向きホームへ戻る途中でも、常にディスプレイの自然物理座標系（`1440x3120`）で合成される。
+     * そのため論理回転サイズ（`3120x1440`）をピボット計算に使うと左端へ最大 41px の黒帯が生じる。
+     * 現在の論理実サイズから `displayRotation` による 90°/270° 回転を打ち消して自然座標系へ戻すことで、
+     * 解像度設定（WQHD+ / FHD+ 等）に追従しつつ常に正確な中心ピボットを得る。
+     */
+    fun resolveNaturalLeashBounds(
+        stockLeft: Int,
+        stockTop: Int,
+        stockRight: Int,
+        stockBottom: Int,
+        displayWidth: Int,
+        displayHeight: Int,
+        displayRotation: Int,
+    ): WallpaperBounds {
+        if (displayWidth > 0 && displayHeight > 0) {
+            val rotated90 = displayRotation == ROTATION_90 || displayRotation == ROTATION_270
+            val naturalWidth = if (rotated90) displayHeight else displayWidth
+            val naturalHeight = if (rotated90) displayWidth else displayHeight
+            return WallpaperBounds(0, 0, naturalWidth, naturalHeight)
+        }
+        val stockWidth = stockRight - stockLeft
+        val stockHeight = stockBottom - stockTop
+        if (stockWidth > 0 && stockHeight > 0) {
+            return WallpaperBounds(stockLeft, stockTop, stockRight, stockBottom)
+        }
+        return WallpaperBounds(0, 0, 0, 0)
+    }
+
+    /**
      * 壁紙リーシュ（`RemoteWallpaperAnim` DisplayArea 配下）の現在座標系に一致する有効領域を解決する。
      *
      * 横向きアプリから縦向きホームへ戻る際、純正の `WallpaperAnimator` は開始時の横向き `bounds`
@@ -76,6 +109,9 @@ internal object WallpaperTransitionGeometry {
         }
         return WallpaperBounds(0, 0, 0, 0)
     }
+
+    private const val ROTATION_90 = 1
+    private const val ROTATION_270 = 3
 
     /**
      * 指定スケールと有効領域から、中心ピボット基準のスケール・平行移動パラメータを計算する。

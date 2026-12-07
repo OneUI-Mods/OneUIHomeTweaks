@@ -48,6 +48,7 @@ class RecentsLiveBlur(loader: ClassLoader?) {
     private val backdrops: MutableList<Backdrop?> = ArrayList()
     private val state = RecentsLiveBlurState()
     private var effectLayer: SurfaceControl? = null
+    private var parentSurface: SurfaceControl? = null
     private var appLeash: SurfaceControl? = null
     private var viewport: Rect? = null
     private var blurRadius: Int = 0
@@ -150,6 +151,7 @@ class RecentsLiveBlur(loader: ClassLoader?) {
             val parent: SurfaceControl? = rootSurface.invoke(owner) as SurfaceControl?
             if (rootView.invoke(owner) !== root || parent == null || !parent.isValid()) return false
             setParent.invoke(builder, parent)
+            parentSurface = parent
             effectLayer = build.invoke(builder) as SurfaceControl?
             if (!effectLayer!!.isValid()) return false
         }
@@ -243,7 +245,47 @@ class RecentsLiveBlur(loader: ClassLoader?) {
         }
     }
 
+    fun hasActiveEffect(): Boolean =
+        state.nativeSuppressed || state.layerShown || (effectLayer != null && effectLayer!!.isValid())
+
+    /**
+     * ネイティブブラーの復元と独自エフェクトレイヤーの非表示・除去を、呼び出し元のフレーム同期
+     * トランザクションへ積み込む。
+     *
+     * これにより、次フレームの `dispatchBlurRegionsEx` 復帰とカード再描画の瞬間と完全に同一のフレームで
+     * `OneUiRecentsWallpaperBlur` が消滅し、1フレームの無ブラー生壁紙フラッシュを防ぐ。
+     */
+    @Throws(Exception::class)
+    fun detachToTransaction(tx: Transaction) {
+        val sc = effectLayer
+        val anchor = parentSurface
+        if (sc != null && sc.isValid() && state.layerShown) {
+            // 直後の finish(manager) により appLeash が次フレームより先に非表示・破棄されても
+            // OneUiRecentsWallpaperBlur が relativeParent 喪失で1フレーム消滅しないよう、
+            // 即時トランザクションで基準レイヤーを生存中の RecentsActivity ルート (z=-1) へ移す。
+            runCatching {
+                Transaction().use { reanchor ->
+                    if (anchor != null && anchor.isValid()) {
+                        relativeLayer.invoke(reanchor, sc, anchor, -1)
+                    } else {
+                        reanchor.setLayer(sc, -1)
+                    }
+                    reanchor.apply()
+                }
+            }
+        }
+        restore(tx)
+        if (sc != null && sc.isValid()) {
+            // Transaction.remove() は内部で reparent(sc, null) と sc.release() を実行する。
+            removeLayer.invoke(tx, sc)
+        } else if (sc != null) {
+            sc.release()
+        }
+        resetFields()
+    }
+
     fun clear() {
+        var removedByTx = false
         try {
             Transaction().use { tx ->
                 try {
@@ -251,15 +293,22 @@ class RecentsLiveBlur(loader: ClassLoader?) {
                 } catch (error: Throwable) {
                     HookEntry.log("RECENTS_LIVE_BLUR_RESTORE_ERROR " + error)
                 }
-                if (effectLayer != null && effectLayer!!.isValid())
+                if (effectLayer != null && effectLayer!!.isValid()) {
                     removeLayer.invoke(tx, effectLayer)
+                    removedByTx = true
+                }
                 tx.apply()
             }
         } catch (error: Throwable) {
             HookEntry.log("RECENTS_LIVE_BLUR_REMOVE_ERROR " + error)
         }
-        if (effectLayer != null) effectLayer!!.release()
+        if (!removedByTx && effectLayer != null) effectLayer!!.release()
+        resetFields()
+    }
+
+    private fun resetFields() {
         appLeash = null
+        parentSurface = null
         effectLayer = null
         viewport = null
         backdrops.clear()

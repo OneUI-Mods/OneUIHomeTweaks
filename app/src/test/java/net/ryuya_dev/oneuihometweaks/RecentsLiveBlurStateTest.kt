@@ -85,4 +85,65 @@ class RecentsLiveBlurStateTest {
         // One UI の WallpaperBlurView は ALPHA_SCALE = 765 を渡すため 1.0 へクランプされること。
         assertEquals(1f, RecentsLiveBlurState.normalizeBackdropAlpha(765), 1e-6f)
     }
+
+    @Test
+    fun syncedClearRequiresVisibleAttachedWindowAndNonImmediateRelease() {
+        // 表示中の Recents からライブカードをタップ解除する通常ケースでは次フレーム同期クリアを使う。
+        assertTrue(
+            RecentsLiveBlurState.shouldUseSyncedClear(
+                immediate = false,
+                rootAttached = true,
+                rootShown = true,
+                hasSyncApplier = true,
+                hasPendingVisualWork = true,
+            ),
+        )
+
+        // uninstall/再バインド時の即時解放やデタッチ済み・非表示時は即時クリアへフォールバックする。
+        assertFalse(
+            RecentsLiveBlurState.shouldUseSyncedClear(
+                immediate = true,
+                rootAttached = true,
+                rootShown = true,
+                hasSyncApplier = true,
+                hasPendingVisualWork = true,
+            ),
+        )
+        assertFalse(
+            RecentsLiveBlurState.shouldUseSyncedClear(
+                immediate = false,
+                rootAttached = false,
+                rootShown = true,
+                hasSyncApplier = true,
+                hasPendingVisualWork = true,
+            ),
+        )
+        assertFalse(
+            RecentsLiveBlurState.shouldUseSyncedClear(
+                immediate = false,
+                rootAttached = true,
+                rootShown = false,
+                hasSyncApplier = true,
+                hasPendingVisualWork = true,
+            ),
+        )
+        assertFalse(
+            RecentsLiveBlurState.shouldUseSyncedClear(
+                immediate = false,
+                rootAttached = true,
+                rootShown = true,
+                hasSyncApplier = false,
+                hasPendingVisualWork = true,
+            ),
+        )
+        assertFalse(
+            RecentsLiveBlurState.shouldUseSyncedClear(
+                immediate = false,
+                rootAttached = true,
+                rootShown = true,
+                hasSyncApplier = true,
+                hasPendingVisualWork = false,
+            ),
+        )
+    }
 }

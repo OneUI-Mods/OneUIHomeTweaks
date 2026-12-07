@@ -160,4 +160,51 @@ class WallpaperTransitionGeometryTest {
         assertEquals(1080f, shrunk.right, 1e-4f)
         assertEquals(2340f, shrunk.bottom, 1e-4f)
     }
+
+    @Test
+    fun naturalLeashBoundsUnrotatesLandscapeFixedRotationToEliminateLeftBlackGap() {
+        // 横向き（ROTATION_90, 論理 3120x1440）から縦向きホームへ閉じる際、
+        // RemoteWallpaperAnim リーシュ自体は自然物理座標 (1440x3120) で合成される。
+        val rot90 = WallpaperTransitionGeometry.resolveNaturalLeashBounds(
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 1440,
+            stockBottom = 3120,
+            displayWidth = 3120,
+            displayHeight = 1440,
+            displayRotation = 1, // Surface.ROTATION_90
+        )
+        assertEquals(WallpaperBounds(0, 0, 1440, 3120), rot90)
+
+        // ピボットが (720, 1560) となるため、scale=1.4 でも左端・右端ともに黒帯が発生しない。
+        val transform = WallpaperTransitionGeometry.computeScaleTransform(1.4f, rot90)
+        assertEquals(-288f, transform.translateX, 1e-4f)
+        assertEquals(-624f, transform.translateY, 1e-4f)
+        assertTrue(transform.translateX <= 0f)
+        assertTrue(1440f * transform.scale + transform.translateX >= 1440f)
+
+        // ROTATION_270 (FHD+ 解像度設定時) も同様に自然サイズ 1080x2340 へ正規化される。
+        val rot270Fhd = WallpaperTransitionGeometry.resolveNaturalLeashBounds(
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 2340,
+            stockBottom = 1080,
+            displayWidth = 2340,
+            displayHeight = 1080,
+            displayRotation = 3, // Surface.ROTATION_270
+        )
+        assertEquals(WallpaperBounds(0, 0, 1080, 2340), rot270Fhd)
+
+        // 縦向き（ROTATION_0 / ROTATION_180）はそのまま維持する。
+        val rot0 = WallpaperTransitionGeometry.resolveNaturalLeashBounds(
+            stockLeft = 0,
+            stockTop = 0,
+            stockRight = 3120,
+            stockBottom = 1440,
+            displayWidth = 1440,
+            displayHeight = 3120,
+            displayRotation = 0,
+        )
+        assertEquals(WallpaperBounds(0, 0, 1440, 3120), rot0)
+    }
 }
