@@ -10,13 +10,13 @@ An Android app for customizing Samsung One UI Home. Adjust home-screen and app-d
 
 For home-screen app names and the Finder area at the bottom, the module can inspect the background immediately around each label and choose readable black or white text. Different bright and dark areas on the same page can use different colors. It does not change status-bar colors.
 
-**Development and physical-device validation are ongoing.** The verified baseline is Galaxy S26 Ultra (SM-S948Q) on Android 17 / One UI 9 (BZI9) with Vector 2.2. Root and a compatible framework are required. On other Galaxy devices running Android 17, a host must pass its class and member checks. The Home unlock transition is checked independently.
+**Development and physical-device validation are ongoing.** Root and a libxposed API 102 environment (such as Vector) are required. Hardcoded device model, build, fingerprint, and launcher version locks have been removed; on Galaxy devices running Android 17 or later, host features activate dynamically when their class, method, and field checks pass. The Home unlock transition is verified independently on Android 15 and 16 as well.
 
 Starting with 0.21.52, [Galaxy Glass Tools](https://github.com/OneUI-Mods/GalaxyGlassTools) manages the glass appearance and imports existing glass preferences once.
 
-On Android 17 BZI9, the interaction setting briefly requests 120 Hz during Home and notification-panel interactions and after unlocking. The display setting, power-saving mode, and thermal limits still apply.
+On Galaxy devices running Android 17 or later, the interaction refresh-rate option briefly requests 120 Hz during Home and notification-panel interactions and right after unlocking. Display settings, power-saving mode, and thermal limits still apply.
 
-Version 0.21.235 reduces stutter when opening apps from Home and returning with a gesture on BZI9. It reuses already-displayed content so the transition can continue while a new app frame is being prepared. See the [release notes](docs/releases/0.21.235.md) for compatibility and update instructions.
+In addition to smoother app open/close, gesture-return, and live Recents transitions, the module includes idle cache/memory trimming and low-memory Home/Recents retention (see the [0.21.235 release notes](docs/releases/0.21.235.md) for the initial transition optimization details).
 
 ## DIY icon grid recovery
 
@@ -49,7 +49,7 @@ With **Avoid placing DIY Home icons over widgets** enabled, opening a portrait D
 
 If alignment dimensions do not match the current home screen, icons and folders use their original saved positions to avoid overlap. The alignment switch stays on and saving the aligned layout is unavailable until the dimensions match.
 
-**Home → Layout protection and diagnostics** prevents DIY Home positions from being saved using temporary rotation dimensions. Stock layout correction proceeds only after the launcher returns to the foreground and dimensions stabilize. Widget sizing remains with the original drawing code. This protection targets Android 17 / One UI 9 BZI9, One UI Home 18.0.07.53, and Home Up 18.0.00.36. Protection and logging have separate switches. Previously saved incorrect positions are not guessed or automatically restored.
+**Home → Layout protection and diagnostics** prevents DIY Home positions from being saved using temporary rotation dimensions. Stock layout correction proceeds only after the launcher returns to the foreground and dimensions stabilize. Widget sizing remains with the original drawing code. This protection verifies target compatibility dynamically on Android 17 / One UI 9 or later DIY Home setups. Protection and logging have separate switches. Previously saved incorrect positions are not guessed or automatically restored.
 
 Diagnostic logs save orientation, dimensions, before/after layout changes, home-operation types, and launched apps locally, up to approximately 4 MB. They contain no screenshots or typed text and are not automatically uploaded. After a problem, export them with **Share diagnostic log**. Reload only One UI Home after updating.
 
@@ -59,12 +59,12 @@ Master and per-target switches control features. Color choices apply immediately
 
 The UI supports Japanese, English, Simplified Chinese, Traditional Chinese, and Korean, initially following the device language. App-specific language selection, light/dark themes, and dynamic colors are supported.
 
-After boot, initialization of launcher, clock, volume, Quick Panel, Settings and wallpaper-preview features waits for the first user unlock. Initialization runs once, without polling, and a normal later screen lock does not stop the features. This avoids leaving hooks inactive after attempting to access unavailable credential-encrypted settings or DexKit caches.
+After boot, initialization of launcher, clock, volume, Quick Panel, and wallpaper-preview features waits for the first user unlock. Initialization runs once, without polling, and a normal later screen lock does not stop the features. This avoids leaving hooks inactive after attempting to access unavailable credential-encrypted settings or DexKit caches.
 
 ## Requirements
 
-- A supported Samsung One UI device. Physical validation covers SM-S948Q on Android 17 / One UI 9 (BZI9).
-- An Xposed environment supporting modern libxposed API 102; Vector 2.2 was used for validation. Legacy API 82 environments cannot load the module.
+- A Samsung Galaxy device running Android 15 (API 35) or later. Android 15 and 16 support the post-unlock Home animation on compatible builds; Android 17 / One UI 9 or later covers the full Home, SystemUI, and wallpaper-preview feature set.
+- An Xposed environment supporting modern libxposed API 102 (such as Vector). Legacy API 82 environments cannot load the module.
 - Wallpaper features require a live wallpaper. Recents features also work with static wallpaper. There is no implementation specific to a particular wallpaper app.
 - An existing root environment is required to reload target processes or reset startup protection.
 
@@ -84,7 +84,6 @@ The former name was One UI Live Colors. Version 0.17.0 changed the package to `n
 | --- | --- |
 | Home/drawer colors, page notifications, DIY Home alignment, continuous Recents rendering, hidden Recents gesture bar | One UI Home (`com.sec.android.app.launcher`) |
 | Quick Panel, volume panel, date to the left of the clock | System UI (`com.android.systemui`) |
-| Developer animation-scale input | Settings (`com.android.settings`) |
 | Live-wallpaper preview | Wallpaper and style (`com.samsung.android.app.dressroom`) |
 
 Home, wallpaper, and panel features do not require adding the live-wallpaper app, Home Up itself, or Settings to the scope. If Vector is not applied, the app reports an unconfirmed state rather than claiming success.
@@ -112,7 +111,7 @@ Galaxy Settings Tools provides the developer animation-scale editor, per-app aud
 
 First turn off the master or affected-target switch. To remove the module fully, disable it in Vector and reload the targets.
 
-Startup protection disables hooks per target after repeated unstable starts. Resolve the cause before resetting it with **Reset crash protection** in settings. This does not prevent all Vector failures or every boot loop.
+Crash protection disables hooks per target after repeated unstable starts. Background ANRs are excluded to prevent false positives, protection resets automatically on version changes, and you can manually clear it with **Reset crash protection** in settings after resolving the cause. This does not prevent all Vector failures or every boot loop.
 
 Send suggestions and problems to [Issues](https://github.com/OneUI-Mods/OneUIHomeTweaks/issues), including device model, Android / One UI and target-app versions, and reproduction steps. Do not publicly upload unredacted private logs or wallpaper images.
 
