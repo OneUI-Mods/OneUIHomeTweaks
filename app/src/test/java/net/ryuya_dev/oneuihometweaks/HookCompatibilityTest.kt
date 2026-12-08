@@ -13,7 +13,7 @@ open class HookCompatibilityTest {
     }
 
     @Test
-    open fun android17AndLaterAllowAnySamsungBuildWithoutHardcodedBuildLock() {
+    open fun android17AndLaterAllowAnyManufacturerWithoutHardcodedBuildLock() {
         assertEquals(HookCompatibility.Platform.ANDROID_17, HookCompatibility.platform(37))
         assertEquals(HookCompatibility.Platform.ANDROID_17, HookCompatibility.platform(38))
         assertTrue(
@@ -25,7 +25,8 @@ open class HookCompatibilityTest {
         assertTrue(
             HookCompatibility.supports(37, "samsung", "SM-S958B", "other", "future-ota-build")
         )
-        assertFalse(
+        // メーカー名縛り撤廃に伴い、非 Samsung 名でも SDK 条件を満たせば契約検証フェーズへ進める。
+        assertTrue(
             HookCompatibility.supports(37, "other", "SM-S948Q", "m3q", Android17Hooks.BUILD)
         )
     }

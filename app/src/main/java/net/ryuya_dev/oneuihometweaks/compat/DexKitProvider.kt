@@ -20,7 +20,8 @@ class DexKitProvider : ContentProvider() {
     private val discoveryStarts = java.util.concurrent.atomic.AtomicInteger()
 
     override fun onCreate(): Boolean {
-        refresh()
+        // メインスレッド起動を阻害しないよう、初期リフレッシュと旧世代 GC はバックグラウンドで非同期実行する。
+        worker.execute { refresh() }
         return true
     }
 
@@ -40,18 +41,17 @@ class DexKitProvider : ContentProvider() {
             val paths = (listOf(info.sourceDir) + info.splitSourceDirs.orEmpty()).map(::File)
             val moduleVersion = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode
             val key =
-                listOf(
-                        DexKitConfig.SCHEMA,
-                        moduleVersion,
-                        DexKitConfig.PROFILE_HASH,
-                        Build.VERSION.SDK_INT,
-                        Build.FINGERPRINT,
-                        pkg,
-                        version.longVersionCode,
-                        version.lastUpdateTime,
-                    )
-                    .joinToString("|") +
-                    paths.joinToString("|") { "${it.path}:${it.length()}:${it.lastModified()}" }
+                buildIdentityKey(
+                    schema = DexKitConfig.SCHEMA,
+                    moduleVersion = moduleVersion,
+                    profileHash = DexKitConfig.PROFILE_HASH,
+                    sdkInt = Build.VERSION.SDK_INT,
+                    fingerprint = Build.FINGERPRINT,
+                    pkg = pkg,
+                    targetVersion = version.longVersionCode,
+                    lastUpdateTime = version.lastUpdateTime,
+                    pathEntries = paths.map { "${it.path}:${it.length()}:${it.lastModified()}" },
+                )
             key to paths
         } catch (_: Exception) {
             null
@@ -66,6 +66,7 @@ class DexKitProvider : ContentProvider() {
             val cached = store.readExisting(generation)
             if (cached != null) {
                 results[pkg] = generation to cached
+                store.pruneExcept(setOf(generation))
                 continue
             }
             if (!pending.add(generation)) continue
@@ -113,6 +114,7 @@ class DexKitProvider : ContentProvider() {
                             output
                         }
                     results[pkg] = generation to result
+                    store.pruneExcept(setOf(generation))
                     context!!
                         .contentResolver
                         .notifyChange(
@@ -196,6 +198,7 @@ class DexKitProvider : ContentProvider() {
             sources.singleOrNull { (_, _, files) -> files.any { it.path == apk } }
                 ?: throw SecurityException("Feature APK is not an installed target")
         val store = GenerationStore(File(context!!.filesDir, "dexkit-features/${source.first}"))
+        store.pruneForBaseGeneration(source.second)
         val generation = source.second + "|feature=" + rule
         return Bundle().apply {
             if (method == "feature_begin") {
@@ -241,4 +244,29 @@ class DexKitProvider : ContentProvider() {
         selection: String?,
         selectionArgs: Array<String>?,
     ): Int = throw UnsupportedOperationException()
+
+    companion object {
+        /** 世代識別キーを `|` 区切り欠落なく構築する純粋関数。 */
+        internal fun buildIdentityKey(
+            schema: Int,
+            moduleVersion: Long,
+            profileHash: String,
+            sdkInt: Int,
+            fingerprint: String,
+            pkg: String,
+            targetVersion: Long,
+            lastUpdateTime: Long,
+            pathEntries: List<String>,
+        ): String =
+            (listOf(
+                schema.toString(),
+                moduleVersion.toString(),
+                profileHash,
+                sdkInt.toString(),
+                fingerprint,
+                pkg,
+                targetVersion.toString(),
+                lastUpdateTime.toString(),
+            ) + pathEntries).joinToString("|")
+    }
 }

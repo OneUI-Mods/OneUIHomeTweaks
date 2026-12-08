@@ -52,6 +52,22 @@ object FrameworkServiceConnection {
         )
     }
 
+    /** `system_server` 等から非 root で参照できるよう、解除エポックを RemotePreferences へ同期保存する。 */
+    fun publishGuardResetEpoch(epoch: Long) {
+        if (epoch <= 0L) return
+        worker.execute {
+            try {
+                val service = current.get() ?: return@execute
+                service.getRemotePreferences(ConfigProvider.GUARD_REMOTE_GROUP)
+                    .edit()
+                    .putLong(ConfigProvider.GUARD_RESET_EPOCH, epoch)
+                    .commit()
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "Failed to publish guard reset epoch", error)
+            }
+        }
+    }
+
     enum class ReloadRequest {
         ALREADY_CURRENT, INITIAL_LOAD, UNAVAILABLE, BUSY, ACCEPTED, REJECTED,
     }

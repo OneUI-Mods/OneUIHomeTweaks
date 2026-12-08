@@ -135,6 +135,17 @@ class ConfigProvider : ContentProvider() {
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method == METHOD_GUARD_STATE) {
+            val uid = Binder.getCallingUid()
+            val own = uid == Process.myUid()
+            if (!own) {
+                if (uid != Process.SYSTEM_UID) hostCaller()
+            }
+            val prefs = requireNotNull(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            return Bundle().apply {
+                putLong(GUARD_RESET_EPOCH, prefs.getLong(GUARD_RESET_EPOCH, 0L))
+            }
+        }
         if (method == "glass_export") {
             val app = requireNotNull(context)
             val pkg = "net.ryuya_dev.galaxyglass"
@@ -271,6 +282,47 @@ class ConfigProvider : ContentProvider() {
         @JvmField
         val STATUS_URI: Uri? = Uri.parse("content://net.ryuya_dev.oneuihometweaks.config/status")
         const val PREFS: String = "modes"
+        const val GUARD_RESET_EPOCH: String = "guard_reset_epoch"
+        const val METHOD_GUARD_STATE: String = "guard_state"
+        const val GUARD_REMOTE_GROUP: String = "crash_guard_state"
+        private val guardResetLock = Any()
+
+        /**
+         * 非 root 環境でもクラッシュ保護を解除できるよう、解除エポックを同期永続化（`commit()`）し、
+         * 併せて `system_server` 向けに Xposed RemotePreferences へも伝播する。
+         */
+        @JvmStatic
+        fun resetCrashGuard(context: Context): Long {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val nextEpoch = synchronized(guardResetLock) {
+                val previous = prefs.getLong(GUARD_RESET_EPOCH, 0L)
+                val next = maxOf(System.currentTimeMillis(), previous + 1L)
+                prefs.edit().putLong(GUARD_RESET_EPOCH, next).commit()
+                next
+            }
+            context.getSharedPreferences("host_status", Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .commit()
+            FrameworkServiceConnection.publishGuardResetEpoch(nextEpoch)
+            URI?.let { context.contentResolver.notifyChange(it, null) }
+            STATUS_URI?.let { context.contentResolver.notifyChange(it, null) }
+            return nextEpoch
+        }
+
+        /** ホスト側から最新のクラッシュ保護解除エポックを不安定クライアント経由で取得する。 */
+        @JvmStatic
+        fun guardResetEpoch(context: Context): Long = runCatching {
+            val uri = URI ?: return@runCatching 0L
+            val client = context.contentResolver.acquireUnstableContentProviderClient(uri)
+                ?: return@runCatching 0L
+            try {
+                client.call(METHOD_GUARD_STATE, null, null)?.getLong(GUARD_RESET_EPOCH, 0L) ?: 0L
+            } finally {
+                runCatching { client.close() }
+            }
+        }.getOrDefault(0L)
+
         @JvmField
         val HOSTS: Array<String?>? =
             arrayOf<String?>(

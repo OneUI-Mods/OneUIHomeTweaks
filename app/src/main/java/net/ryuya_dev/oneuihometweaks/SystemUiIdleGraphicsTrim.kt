@@ -81,12 +81,13 @@ internal object SystemUiIdleGraphicsTrim {
 
     fun install(app: Context, loader: ClassLoader) {
         try {
+            // キャッシュミス時はメインスレッドで同期スキャンせずバックグラウンドへ逃がし、初回は安全にスキップする。
             val bindings =
-                DexRuntimeCache.query(
+                DexRuntimeCache.queryOrWarmup(
                     app.applicationInfo.sourceDir,
                     SystemUiIdleGraphicsTrimDiscovery.RULE,
                     SystemUiIdleGraphicsTrimDiscovery::resolve,
-                )
+                ) ?: return
             val controllerName = bindings["controller"] ?: return
             val hideName = bindings["hide"] ?: return
             val showName = bindings["show"] ?: return

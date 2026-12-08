@@ -68,6 +68,11 @@ object StartupPolicy {
         return savedHostVersion > 0L && currentHostVersion > 0L && savedHostVersion != currentHostVersion
     }
 
+    /** GUI から発行されたリセットエポックが更新された場合、クラッシュ保護ブロックを解除すべきか判定する。 */
+    @JvmStatic
+    fun shouldResetBlockForEpoch(savedResetEpoch: Long, currentResetEpoch: Long): Boolean =
+        currentResetEpoch > 0L && currentResetEpoch != savedResetEpoch
+
     enum class Exit {
         CRASH,
         INTENTIONAL,

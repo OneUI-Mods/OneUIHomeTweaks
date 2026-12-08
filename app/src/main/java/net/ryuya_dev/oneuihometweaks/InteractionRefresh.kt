@@ -225,11 +225,23 @@ internal class InteractionRefresh(private val app: Application, private val home
             "com.sec.android.app.launcher.activities.LauncherActivity",
         )
 
-        fun supported() =
-            Build.VERSION.SDK_INT >= 37 && "samsung".equals(Build.MANUFACTURER, ignoreCase = true)
+        /** メーカー名縛りを廃止し、対象 SDK と IDisplayManager 契約の有無で判定する。 */
+        fun supported(): Boolean = Build.VERSION.SDK_INT >= 37
+
+        private fun hasRefreshRateTokenContract(): Boolean = runCatching {
+            val iface = Class.forName("android.hardware.display.IDisplayManager")
+            val acquire = iface.getMethod(
+                "acquireRefreshRateMinLimitToken",
+                IBinder::class.java,
+                Int::class.javaPrimitiveType,
+                String::class.java,
+            )
+            acquire.returnType.getMethod("release")
+            true
+        }.getOrDefault(false)
 
         fun install(app: Application, loader: ClassLoader, home: Boolean) {
-            if (!supported()) return
+            if (!supported() || !hasRefreshRateTokenContract()) return
             runCatching { InteractionRefresh(app, home).install(loader) }
                 .onFailure { HookEntry.log("INTERACTION_REFRESH_UNAVAILABLE ${app.packageName} ${it.javaClass.simpleName}") }
         }

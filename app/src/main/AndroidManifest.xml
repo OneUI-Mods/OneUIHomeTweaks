@@ -26,8 +26,5 @@
         <provider android:name=".ConfigProvider" android:authorities="net.ryuya_dev.oneuihometweaks.config"
             android:exported="true" android:grantUriPermissions="false" />
             <provider android:name="net.ryuya_dev.oneuihometweaks.compat.DexKitProvider" android:authorities="${applicationId}.dexkit" android:exported="true" />
-        <receiver android:name="net.ryuya_dev.oneuihometweaks.compat.DexKitPackageReceiver" android:exported="false">
-            <intent-filter><action android:name="android.intent.action.PACKAGE_REPLACED"/><action android:name="android.intent.action.PACKAGE_ADDED"/><data android:scheme="package"/></intent-filter>
-        </receiver>
     </application>
 </manifest>

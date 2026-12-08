@@ -40,6 +40,15 @@ class CrashGuard private constructor(context: Context, fileName: String) {
         }
     }
 
+    /**
+     * 非対応判定や初期化スキップでフックを適用せず終了した経路の試行を取り消し、誤カウントを防ぐ。
+     * すでにブロック済みの場合は解除しない。
+     */
+    @Synchronized
+    fun cancelAttempt() {
+        healthy()
+    }
+
     @Synchronized
     @Throws(IOException::class)
     private fun save() {
@@ -69,7 +78,11 @@ class CrashGuard private constructor(context: Context, fileName: String) {
         fun enter(context: Context): CrashGuard = enter(context, context.packageName, FILE)
 
         internal fun resume(context: Context): CrashGuard = CrashGuard(context, FILE).also { guard ->
-            guard.file.openRead().use(guard.state::load)
+            try {
+                guard.file.openRead().use(guard.state::load)
+            } catch (_: FileNotFoundException) {
+                // リセット直後やガードファイル未作成状態でも例外で落とさず既定状態で継続する。
+            }
         }
 
         internal fun enterSystemUiAppearanceHelper(context: Context, process: String): CrashGuard {
@@ -88,17 +101,24 @@ class CrashGuard private constructor(context: Context, fileName: String) {
             val elapsed = SystemClock.elapsedRealtime()
             val savedModuleVersion = guard.state.getProperty("moduleVersion", "0").toIntOrNull() ?: 0
             val savedHostVersion = guard.state.getProperty("hostVersion", "0").toLongOrNull() ?: 0L
+            val savedResetEpoch = guard.state.getProperty("resetEpoch", "0").toLongOrNull() ?: 0L
+            val resetEpoch = ConfigProvider.guardResetEpoch(context)
             val currentHostVersion = runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
             }.getOrDefault(0L)
-            if (
+            val versionChanged =
                 StartupPolicy.shouldResetBlockForVersion(
                     savedModuleVersion = savedModuleVersion,
                     currentModuleVersion = BuildConfig.VERSION_CODE,
                     savedHostVersion = savedHostVersion,
                     currentHostVersion = currentHostVersion,
                 )
-            ) {
+            val epochReset =
+                StartupPolicy.shouldResetBlockForEpoch(
+                    savedResetEpoch = savedResetEpoch,
+                    currentResetEpoch = resetEpoch,
+                )
+            if (versionChanged || epochReset) {
                 val wasBlocked = guard.state.getProperty("blocked", "false").toBoolean()
                 guard.state.setProperty("blocked", "false")
                 guard.state.remove("blockedSince")
@@ -107,9 +127,13 @@ class CrashGuard private constructor(context: Context, fileName: String) {
                 guard.state.setProperty("healthy", "true")
                 if (wasBlocked) {
                     HookEntry.log(
-                        "GUARD_RESET_ON_VERSION_CHANGE process=$processName " +
-                            "module=$savedModuleVersion->${BuildConfig.VERSION_CODE} " +
-                            "host=$savedHostVersion->$currentHostVersion",
+                        if (epochReset) {
+                            "GUARD_RESET_BY_USER process=$processName epoch=$savedResetEpoch->$resetEpoch"
+                        } else {
+                            "GUARD_RESET_ON_VERSION_CHANGE process=$processName " +
+                                "module=$savedModuleVersion->${BuildConfig.VERSION_CODE} " +
+                                "host=$savedHostVersion->$currentHostVersion"
+                        },
                     )
                 }
             }
@@ -166,6 +190,9 @@ class CrashGuard private constructor(context: Context, fileName: String) {
             guard.state.setProperty("moduleVersion", BuildConfig.VERSION_CODE.toString())
             if (currentHostVersion > 0L) {
                 guard.state.setProperty("hostVersion", currentHostVersion.toString())
+            }
+            if (resetEpoch > 0L) {
+                guard.state.setProperty("resetEpoch", resetEpoch.toString())
             }
             guard.state.setProperty("attempts", count.toString())
             guard.state.setProperty("started", now.toString())

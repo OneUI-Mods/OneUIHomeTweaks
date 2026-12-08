@@ -1,10 +1,17 @@
 package net.ryuya_dev.oneuihometweaks.compat
 
+import android.os.Build
+import net.ryuya_dev.oneuihometweaks.BackgroundExecutors
+import net.ryuya_dev.oneuihometweaks.BuildConfig
 import net.ryuya_dev.oneuihometweaks.HookEntry
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.enums.StringMatchType
+import org.luckypray.dexkit.result.FieldUsingType
 import java.io.File
 import java.lang.reflect.Modifier
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * OneUIHomeTweaks 内の R8 合成クラス・ラムダ・メソッドを機能単位で構造解決する DexKit リゾルバー群。
@@ -66,11 +73,37 @@ internal object OneUiSyntheticsDexResolvers {
         val applyMethod: String,
     )
 
-    @Volatile private var batteryLockCache: StockBatteryLockBindings? = null
+    /** `batteryLockCache` が解決済み・未存在を区別して保持するためのインメモリ状態。 */
+    private sealed class BatteryLockMemoryState {
+        data class Ready(val bindings: StockBatteryLockBindings) : BatteryLockMemoryState()
+        data object Missing : BatteryLockMemoryState()
+    }
+
+    @Volatile private var batteryLockMemory: Pair<SystemServerDexCache.CacheKey, BatteryLockMemoryState>? = null
+    private val batteryLockWarmupQueued = AtomicBoolean(false)
+    private val batteryLockWorker by lazy {
+        BackgroundExecutors.serial("OneUiSystemDexWarmup", daemon = true)
+    }
+
+    private val quickPanelCache = ConcurrentHashMap<String, QuickPanelA17Bindings>()
+    private val surfaceAnimCache = ConcurrentHashMap<String, StockSurfaceAnimBindings>()
+    private val shadeTrimCache = ConcurrentHashMap<String, ShadeGraphicsTrimBindings>()
+    private val launcherSyntheticsCache = ConcurrentHashMap<String, LauncherSyntheticsBindings>()
+
+    /** テスト用にインメモリキャッシュおよびウォームアップ予約状態を初期化する。 */
+    internal fun resetCachesForTest() {
+        batteryLockMemory = null
+        batteryLockWarmupQueued.set(false)
+        quickPanelCache.clear()
+        surfaceAnimCache.clear()
+        shadeTrimCache.clear()
+        launcherSyntheticsCache.clear()
+    }
 
     /** 機能: quickpanel-a17-v1 (SystemUI.apk) */
     fun resolveQuickPanelA17(): QuickPanelA17Bindings? {
         val apk = DexRuntimeCache.hostApkPath() ?: return null
+        quickPanelCache[apk]?.let { return it }
         val map = runCatching {
             DexRuntimeCache.query(apk, "quickpanel-a17-v1") { bridge ->
                 val out = linkedMapOf<String, String?>()
@@ -116,9 +149,57 @@ internal object OneUiSyntheticsDexResolvers {
                 out["kindField"] = content?.fields?.singleOrNull {
                     it.typeName == "int" && !it.name.startsWith("\$r8\$")
                 }?.name
-                out["verticalField"] = content?.fields?.firstOrNull {
-                    it.typeName == "boolean" && it.name == "f\$0"
-                }?.name
+                out["verticalField"] = content?.let { cls ->
+                    // R8 が生成する固定フィールド名（f$0 等）へ依存せず、型と利用箇所・コンストラクタ構造から一意特定する。
+                    val booleanFields = cls.fields.filter {
+                        it.typeName == "boolean" &&
+                            !Modifier.isStatic(it.modifiers) &&
+                            !it.name.startsWith("\$r8\$")
+                    }
+                    booleanFields.singleOrNull()?.name ?: run {
+                        val invokeMethod = cls.methods.singleOrNull {
+                            it.name == "invoke" && it.paramCount == 3
+                        }
+                        val readInInvoke = invokeMethod?.usingFields
+                            ?.asSequence()
+                            ?.filter { it.usingType == FieldUsingType.Read }
+                            ?.map { it.field }
+                            ?.distinctBy { it.descriptor }
+                            ?.filter {
+                                it.declaredClassName == cls.name &&
+                                    it.typeName == "boolean" &&
+                                    !Modifier.isStatic(it.modifiers) &&
+                                    !it.name.startsWith("\$r8\$")
+                            }
+                            ?.toList()
+                            .orEmpty()
+                        readInInvoke.singleOrNull()?.name ?: run {
+                            val ctor = cls.methods.singleOrNull { it.name == "<init>" }
+                            val matchesSliderTuple =
+                                ctor != null &&
+                                    ctor.paramTypeNames.getOrNull(0) == "boolean" &&
+                                    ctor.paramTypeNames.getOrNull(1) == "float" &&
+                                    ctor.paramTypeNames.getOrNull(2) == "androidx.compose.ui.Modifier"
+                            if (!matchesSliderTuple) null
+                            else {
+                                ctor.usingFields
+                                    .asSequence()
+                                    .filter { it.usingType == FieldUsingType.Write }
+                                    .map { it.field }
+                                    .filter {
+                                        it.declaredClassName == cls.name &&
+                                            it.typeName == "boolean" &&
+                                            !Modifier.isStatic(it.modifiers) &&
+                                            !it.name.startsWith("\$r8\$")
+                                    }
+                                    .distinctBy { it.descriptor }
+                                    .toList()
+                                    .singleOrNull()
+                                    ?.name
+                            }
+                        }
+                    }
+                }
                 out["scopeField"] = content?.fields?.singleOrNull {
                     it.typeName == "com.android.systemui.samsung.quicksetting.ui.base.spannablegrid.SpannableGridTileScope"
                 }?.name
@@ -178,12 +259,13 @@ internal object OneUiSyntheticsDexResolvers {
             maxWidthMethod = map["maxWidthMethod"],
             maxHeightMethod = map["maxHeightMethod"],
             previewLambda = map["previewLambda"],
-        )
+        ).also { quickPanelCache[apk] = it }
     }
 
     /** 機能: stock-surface-anim-v1 (SystemUI.apk) */
     fun resolveStockSurfaceAnim(): StockSurfaceAnimBindings? {
         val apk = DexRuntimeCache.hostApkPath() ?: return null
+        surfaceAnimCache[apk]?.let { return it }
         val map = runCatching {
             DexRuntimeCache.query(apk, "stock-surface-anim-v1") { bridge ->
                 val out = linkedMapOf<String, String?>()
@@ -277,12 +359,13 @@ internal object OneUiSyntheticsDexResolvers {
             oneHandedYOffsetClass = map["oneHandedYOffset"],
             freeformImeMoveClass = map["freeformImeMove"],
             freeformImeCleanupClass = map["freeformImeCleanup"],
-        )
+        ).also { surfaceAnimCache[apk] = it }
     }
 
     /** 機能: shade-graphics-trim-v1 (SystemUI.apk) */
     fun resolveShadeGraphicsTrim(): ShadeGraphicsTrimBindings? {
         val apk = DexRuntimeCache.hostApkPath() ?: return null
+        shadeTrimCache[apk]?.let { return it }
         val map = runCatching {
             DexRuntimeCache.query(apk, "shade-graphics-trim-v1") { bridge ->
                 val method = bridge.findMethod {
@@ -301,12 +384,15 @@ internal object OneUiSyntheticsDexResolvers {
             HookEntry.log("SHADE_GRAPHICS_TRIM_DEXKIT_UNAVAILABLE ${it.javaClass.simpleName}: ${it.message}")
         }.getOrNull() ?: return null
 
-        return ShadeGraphicsTrimBindings(displayIdMethod = map["displayId"])
+        return ShadeGraphicsTrimBindings(displayIdMethod = map["displayId"]).also {
+            shadeTrimCache[apk] = it
+        }
     }
 
     /** 機能: launcher-synthetics-v1 (TouchWizHome_2017.apk) */
     fun resolveLauncherSynthetics(): LauncherSyntheticsBindings? {
         val apk = DexRuntimeCache.hostApkPath() ?: return null
+        launcherSyntheticsCache[apk]?.let { return it }
         val map = runCatching {
             DexRuntimeCache.query(apk, "launcher-synthetics-v1") { bridge ->
                 val out = linkedMapOf<String, String?>()
@@ -424,7 +510,7 @@ internal object OneUiSyntheticsDexResolvers {
                             }
                         }
                     }
-                }.firstOrNull { m ->
+                }.singleOrNull { m ->
                     val cls = m.declaredClass
                     cls != null && cls.interfaces.any { it.name == "kotlin.jvm.functions.Function1" } &&
                         m.usingStrings.contains("view")
@@ -447,49 +533,113 @@ internal object OneUiSyntheticsDexResolvers {
             liveIconGetCaller = map["liveIconGet"],
             liveIconJobCaller = map["liveIconJob"],
             liveIconFolderObserver = map["liveIconFolderObserver"],
-        )
+        ).also { launcherSyntheticsCache[apk] = it }
     }
 
-    /** 機能: stock-battery-lock-v1 (system_server: /system/framework/services.jar) */
-    fun resolveStockBatteryLock(): StockBatteryLockBindings? {
-        batteryLockCache?.let { return it }
-        val jar = File("/system/framework/services.jar")
+    /**
+     * 機能: stock-battery-lock-v1 (`system_server`: `/system/framework/services.jar`)。
+     *
+     * 永続キャッシュヒット時は即座に結果を返し、キャッシュミス時は起動スレッドをブロックせず
+     * バックグラウンドワーカーで DexKit 解析とキャッシュ保存を実行する（初回は安全に null を返す）。
+     */
+    fun resolveStockBatteryLock(): StockBatteryLockBindings? = resolveStockBatteryLock(
+        jar = File("/system/framework/services.jar"),
+        cache = SystemServerDexCache(),
+        moduleVersion = BuildConfig.VERSION_CODE,
+        fingerprint = Build.FINGERPRINT.orEmpty(),
+        executor = batteryLockWorker,
+        scanner = ::scanStockBatteryLock,
+    )
+
+    /** テスト可能な依存注入対応の `resolveStockBatteryLock` 実装。 */
+    internal fun resolveStockBatteryLock(
+        jar: File,
+        cache: SystemServerDexCache,
+        moduleVersion: Int,
+        fingerprint: String,
+        executor: Executor,
+        scanner: (File) -> StockBatteryLockBindings?,
+    ): StockBatteryLockBindings? {
         if (!jar.isFile || !jar.canRead()) return null
-        return runCatching {
-            DexKitNative.load()
-            DexKitBridge.create(jar.path).use { bridge ->
-                bridge.setThreadNum(2)
-                val apply = bridge.findMethod {
-                    searchPackages("com.android.server")
-                    matcher {
-                        declaredClass("com.android.server.BatteryService\$", StringMatchType.StartsWith)
-                        name("PassThroughSettingsObserver", StringMatchType.Contains)
-                        paramCount = 0
-                        returnType = "void"
-                    }
-                }.singleOrNull() ?: return@use null
-
-                val observer = bridge.findClass {
-                    searchPackages("com.android.server")
-                    matcher {
-                        className("com.android.server.BatteryService\$", StringMatchType.StartsWith)
-                        superClass = "android.database.ContentObserver"
-                        fields { add { name = "this\$0"; type = "com.android.server.BatteryService" } }
-                        usingStrings("led_indicator_charing", "Led Low Battery Settings = ")
-                    }
-                }.singleOrNull() ?: return@use null
-
-                StockBatteryLockBindings(
-                    observerClass = observer.name,
-                    runnableClass = apply.declaredClassName,
-                    applyMethod = apply.name,
-                ).also {
-                    batteryLockCache = it
-                    HookEntry.log("STOCK_BATTERY_LOCK_DEXKIT_RESOLVED observer=${it.observerClass} runnable=${it.runnableClass}")
-                }
+        val key = SystemServerDexCache.CacheKey(
+            schemaVersion = SystemServerDexCache.SCHEMA_VERSION,
+            moduleVersion = moduleVersion,
+            fingerprint = fingerprint,
+            jarPath = jar.path,
+            jarLength = jar.length(),
+            jarLastModified = jar.lastModified(),
+        )
+        batteryLockMemory?.takeIf { it.first == key }?.let { (_, state) ->
+            return when (state) {
+                is BatteryLockMemoryState.Ready -> state.bindings
+                BatteryLockMemoryState.Missing -> null
             }
-        }.onFailure {
-            HookEntry.log("STOCK_BATTERY_LOCK_DEXKIT_UNAVAILABLE ${it.javaClass.simpleName}: ${it.message}")
-        }.getOrNull()
+        }
+        when (val cached = cache.read(key)) {
+            is SystemServerDexCache.LookupResult.Hit -> {
+                batteryLockMemory = key to BatteryLockMemoryState.Ready(cached.bindings)
+                return cached.bindings
+            }
+            SystemServerDexCache.LookupResult.Missing -> {
+                batteryLockMemory = key to BatteryLockMemoryState.Missing
+                return null
+            }
+            SystemServerDexCache.LookupResult.CacheMiss -> {
+                // system_server 起動スレッドでの同期スキャンを避け、バックグラウンドで 1 回のみ解析する。
+                if (batteryLockWarmupQueued.compareAndSet(false, true)) {
+                    executor.execute {
+                        try {
+                            val resolved = scanner(jar)
+                            cache.write(key, resolved)
+                            batteryLockMemory = key to (
+                                if (resolved != null) BatteryLockMemoryState.Ready(resolved)
+                                else BatteryLockMemoryState.Missing
+                                )
+                        } catch (error: Throwable) {
+                            HookEntry.log(
+                                "STOCK_BATTERY_LOCK_DEXKIT_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}",
+                            )
+                        } finally {
+                            batteryLockWarmupQueued.set(false)
+                        }
+                    }
+                }
+                return null
+            }
+        }
+    }
+
+    private fun scanStockBatteryLock(jar: File): StockBatteryLockBindings? {
+        DexKitNative.load()
+        return DexKitBridge.create(jar.path).use { bridge ->
+            bridge.setThreadNum(2)
+            val apply = bridge.findMethod {
+                searchPackages("com.android.server")
+                matcher {
+                    declaredClass("com.android.server.BatteryService\$", StringMatchType.StartsWith)
+                    name("PassThroughSettingsObserver", StringMatchType.Contains)
+                    paramCount = 0
+                    returnType = "void"
+                }
+            }.singleOrNull() ?: return@use null
+
+            val observer = bridge.findClass {
+                searchPackages("com.android.server")
+                matcher {
+                    className("com.android.server.BatteryService\$", StringMatchType.StartsWith)
+                    superClass = "android.database.ContentObserver"
+                    fields { add { name = "this\$0"; type = "com.android.server.BatteryService" } }
+                    usingStrings("led_indicator_charing", "Led Low Battery Settings = ")
+                }
+            }.singleOrNull() ?: return@use null
+
+            StockBatteryLockBindings(
+                observerClass = observer.name,
+                runnableClass = apply.declaredClassName,
+                applyMethod = apply.name,
+            ).also {
+                HookEntry.log("STOCK_BATTERY_LOCK_DEXKIT_RESOLVED observer=${it.observerClass} runnable=${it.runnableClass}")
+            }
+        }
     }
 }

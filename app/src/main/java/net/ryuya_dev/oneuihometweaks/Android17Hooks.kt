@@ -38,7 +38,7 @@ object Android17Hooks {
         device: String?,
         display: String?,
     ): Boolean {
-        // 機種名・ビルド番号縛りは廃止し、Samsung 製の Android 17+ 端末で各機能のランタイム／DexKit 契約検証を行う。
-        return sdk >= 37 && "samsung".equals(manufacturer, ignoreCase = true)
+        // メーカー名・機種名・ビルド番号縛りは廃止し、Android 17+ と各機能のクラス／メソッド契約検証で判定する。
+        return sdk >= 37
     }
 }

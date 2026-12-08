@@ -65,12 +65,48 @@ class GenerationStoreTest {
     }
 
     @Test
-    fun interruptionClaimPreventsCrashLoop() = temporary { dir ->
-        val store = GenerationStore(dir)
+    fun interruptionRetriesWithinLimitAndStopsAfterExhaustion() = temporary { dir ->
+        val store = GenerationStore(dir, maxInterruptedAttempts = 3)
+        // 1 回目・2 回目の中断後は再試行で回復できる。
         try {
-            store.readOrExplore("v1") { throw AssertionError("simulated abrupt termination") }
+            store.readOrExplore("recover") { throw AssertionError("1st interruption") }
         } catch (_: AssertionError) {}
-        assertEquals("interrupted", store.readOrExplore("v1") { error("must not retry") }.state)
+        assertNull(store.readExisting("recover"))
+        val recovered = store.readOrExplore("recover") { mapOf("ok" to "yes") }
+        assertEquals("ready", recovered.state)
+        assertEquals("yes", recovered.bindings["ok"])
+
+        // 上限（3 回）連続で中断した場合は終端 interrupted となり再試行を停止する。
+        repeat(3) {
+            try {
+                store.readOrExplore("loop") { throw AssertionError("repeated interruption") }
+            } catch (_: AssertionError) {}
+        }
+        assertEquals("interrupted", store.readExisting("loop")?.state)
+        assertEquals("interrupted", store.readOrExplore("loop") { error("must not retry") }.state)
+    }
+
+    @Test
+    fun pruneExceptAndBaseGenerationGcRemoveObsoleteEntries() = temporary { dir ->
+        val store = GenerationStore(dir)
+        store.readOrExplore("gen-1") { mapOf("a" to "1") }
+        store.readOrExplore("gen-2") { mapOf("a" to "2") }
+        val deleted = store.pruneExcept(setOf("gen-2"))
+        assertTrue(deleted >= 1)
+        assertNull(store.readExisting("gen-1"))
+        assertEquals("2", store.readExisting("gen-2")?.bindings?.get("a"))
+
+        val featureDir = File(dir, "features")
+        val featureStore = GenerationStore(featureDir)
+        featureStore.pruneForBaseGeneration("base-v1")
+        featureStore.readOrExplore("base-v1|feature=r1") { mapOf("k" to "v1") }
+        assertNotNull(featureStore.readExisting("base-v1|feature=r1"))
+        // 同一ベース世代では削除されない。
+        assertEquals(0, featureStore.pruneForBaseGeneration("base-v1"))
+        assertNotNull(featureStore.readExisting("base-v1|feature=r1"))
+        // ベース世代が変わると旧ファイルが一括削除される。
+        assertTrue(featureStore.pruneForBaseGeneration("base-v2") >= 1)
+        assertNull(featureStore.readExisting("base-v1|feature=r1"))
     }
 
     @Test

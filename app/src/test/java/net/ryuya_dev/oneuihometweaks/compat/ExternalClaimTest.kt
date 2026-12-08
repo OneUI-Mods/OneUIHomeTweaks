@@ -32,13 +32,35 @@ class ExternalClaimTest {
     }
 
     @Test
-    fun lostClaimIsTerminalAcrossStoreInstances() = temporary { directory ->
-        assertNotNull(GenerationStore(directory).beginExternal("v1").token)
-        val reopened = GenerationStore(directory).beginExternal("v1")
-        assertNull(reopened.token)
-        assertEquals("interrupted", reopened.result.state)
-        assertTrue(reopened.result.bindings.isEmpty())
-        assertNotNull(GenerationStore(directory).beginExternal("v2").token)
+    fun lostClaimRecoversAfterStaleTimeoutUpToRetryLimit() = temporary { directory ->
+        var now = 1_000L
+        val store = GenerationStore(
+            directory,
+            maxInterruptedAttempts = 3,
+            staleClaimTimeoutMs = 60_000L,
+            clock = { now },
+        )
+        val firstToken = store.beginExternal("v1").token!!
+        // タイムアウト前は重複クレームを発行しない。
+        now += 30_000L
+        val active = GenerationStore(directory, 3, 60_000L) { now }.beginExternal("v1")
+        assertNull(active.token)
+        assertEquals("interrupted", active.result.state)
+
+        // タイムアウト経過後は再試行クレームを発行し、古いトークンは無効化される。
+        now += 40_000L
+        val secondToken = GenerationStore(directory, 3, 60_000L) { now }.beginExternal("v1").token!!
+        assertFalse(store.finishExternal("v1", firstToken, GenerationStore.Result("ready")))
+
+        // 3 回目も失効すると上限到達で終端 interrupted になる。
+        now += 70_000L
+        assertNotNull(GenerationStore(directory, 3, 60_000L) { now }.beginExternal("v1").token)
+        now += 70_000L
+        val exhausted = GenerationStore(directory, 3, 60_000L) { now }.beginExternal("v1")
+        assertNull(exhausted.token)
+        assertEquals("interrupted", exhausted.result.state)
+        assertFalse(store.finishExternal("v1", secondToken, GenerationStore.Result("ready")))
+        assertNotNull(GenerationStore(directory, 3, 60_000L) { now }.beginExternal("v2").token)
     }
 
     @Test

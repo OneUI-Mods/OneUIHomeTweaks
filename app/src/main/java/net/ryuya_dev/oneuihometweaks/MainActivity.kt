@@ -615,6 +615,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resetProtection() {
+        // 非 root 環境でも次回起動時に確実に保護が解除されるよう、まず resetEpoch を同期保存する。
+        val resetEpoch = ConfigProvider.resetCrashGuard(this)
         val cmd = StringBuilder("rm -f")
         for (root in listOf("/data/user/0/", "/data/user_de/0/")) {
             for (host in ConfigProvider.HOSTS.orEmpty()) {
@@ -628,16 +630,16 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        for (suffix in listOf("", ".tmp")) {
+            cmd.append(' ').append(SystemServerCrashGuard.DEFAULT_PATH).append(suffix)
+        }
         commands.execute(
             Runnable {
-                val success = MainActivity.command(cmd.toString(), 20, false)
+                val rootCleaned = MainActivity.command(cmd.toString(), 20, false)
+                val success = resetEpoch > 0L || rootCleaned
                 runOnUiThread(
                     Runnable {
                         if (success) {
-                            getSharedPreferences("host_status", Context.MODE_PRIVATE)
-                                .edit()
-                                .clear()
-                                .apply()
                             requestVisibleStatus()
                         }
                         snack(

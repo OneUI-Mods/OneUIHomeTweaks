@@ -160,7 +160,11 @@ class HookEntry : XposedModule() {
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean {
-        if (systemServer) return RecentsFocusServer.retire(param::setSavedInstanceState)
+        if (systemServer) {
+            val retired = RecentsFocusServer.retire(param::setSavedInstanceState)
+            if (retired) SystemServerCrashGuard.cancelPendingHealthy()
+            return retired
+        }
         return when (processName) {
             LAUNCHER -> retireLauncher(param::setSavedInstanceState)
             "com.android.systemui" -> SystemUiCodeRuntime.handOff(param::setSavedInstanceState)
@@ -484,9 +488,24 @@ class HookEntry : XposedModule() {
 
     override fun onSystemServerStarting(param: SystemServerStartingParam) {
         if (HomeUnlockMotion.usesLauncherOnly()) return
+        val resetEpoch = runCatching {
+            getRemotePreferences(ConfigProvider.GUARD_REMOTE_GROUP)
+                .getLong(ConfigProvider.GUARD_RESET_EPOCH, 0L)
+        }.getOrDefault(0L)
+        val guard = SystemServerCrashGuard.enter(resetEpoch = resetEpoch)
+        if (guard.blocked()) {
+            HookEntry.log("SYSTEM_SERVER_CRASH_GUARD_BLOCKED")
+            return
+        }
         try {
-            RecentsFocusServer.install(param.getClassLoader())
+            val installed = RecentsFocusServer.install(param.getClassLoader())
+            if (installed) {
+                SystemServerCrashGuard.scheduleHealthy(guard)
+            } else {
+                guard.cancelAttempt()
+            }
         } catch (error: Throwable) {
+            guard.cancelAttempt()
             HookEntry.log("RECENTS_FOCUS_SERVER_UNSUPPORTED " + error.javaClass.getSimpleName())
         }
     }
@@ -570,6 +589,7 @@ class HookEntry : XposedModule() {
                         DexSymbols.configure(app)
                         val reviewed = HookCompatibility.isCurrentSupported()
                         val install: () -> Unit = install@{
+                            var activeGuard: CrashGuard? = null
                             try {
                                 val wholeTarget = reviewed || isVerifiedAndroid17Target(p.classLoader)
                                 val clockOnly = systemUi && (older || !wholeTarget)
@@ -578,6 +598,9 @@ class HookEntry : XposedModule() {
                                         !(p.packageName == LAUNCHER && HomeUnlockMotion.supportsDevice())) ||
                                         Process.myUid() / 100000 != 0
                                 ) {
+                                    // beforeHookedMethod で入場済みのガードがあれば誤カウントを防ぐため取り消す。
+                                    preparedGuard?.cancelAttempt()
+                                    preparedGuard = null
                                     HostStatus.report(
                                         app,
                                         "UNSUPPORTED",
@@ -585,9 +608,10 @@ class HookEntry : XposedModule() {
                                     )
                                     return@install
                                 }
-                                val guard: CrashGuard? =
-                                    if (preparedGuard != null) preparedGuard else CrashGuard.enter(app)
-                                if (guard!!.blocked()) {
+                                val guard: CrashGuard =
+                                    preparedGuard?.also { preparedGuard = null } ?: CrashGuard.enter(app)
+                                activeGuard = guard
+                                if (guard.blocked()) {
                                     HostStatus.report(
                                         app,
                                         "CRASH_GUARD",
@@ -605,13 +629,49 @@ class HookEntry : XposedModule() {
                                 }
                                 if (LAUNCHER == p.packageName) {
                                     attachLauncher(p, app)
-                                    if (initialized) scheduleHealthy(guard, SystemClock.uptimeMillis() + 15_000L)
+                                    if (initialized) {
+                                        scheduleHealthy(guard, SystemClock.uptimeMillis() + 15_000L)
+                                    } else {
+                                        // 初期化スキップ・非対応でフック未登録のまま終了した経路では誤カウントを防ぐ。
+                                        guard.cancelAttempt()
+                                    }
                                 } else if ("com.android.systemui" == p.packageName) {
                                     SystemUiCodeRuntime.start(app, p.classLoader, guard, clockOnly = clockOnly)
                                 } else {
                                     AuxiliaryHostRuntime.start(app, p.classLoader, guard)
                                 }
+                            } catch (pending: DexRuntimeCache.PendingDiscoveryException) {
+                                // 初回キャッシュミス時はバックグラウンド解析完了後にメインスレッドで再試行する。
+                                activeGuard?.cancelAttempt()
+                                HookEntry.log("HOST_DISCOVERY_DEFERRED ${p.packageName} ${pending.message}")
+                                DexRuntimeCache.whenWarmupIdle {
+                                    launcherMain.post {
+                                        if (!launcherRetired && !initialized) {
+                                            runCatching {
+                                                val retryGuard = CrashGuard.enter(app)
+                                                if (!retryGuard.blocked()) {
+                                                    if (LAUNCHER == p.packageName) {
+                                                        attachLauncher(p, app)
+                                                        if (initialized) {
+                                                            scheduleHealthy(retryGuard, SystemClock.uptimeMillis() + 15_000L)
+                                                        } else {
+                                                            retryGuard.cancelAttempt()
+                                                        }
+                                                    } else if ("com.android.systemui" == p.packageName) {
+                                                        SystemUiCodeRuntime.start(app, p.classLoader, retryGuard, clockOnly = systemUi && (older || !(reviewed || isVerifiedAndroid17Target(p.classLoader))))
+                                                    } else {
+                                                        AuxiliaryHostRuntime.start(app, p.classLoader, retryGuard)
+                                                    }
+                                                }
+                                            }.onFailure { retryError ->
+                                                HookEntry.log("HOST_DISCOVERY_RETRY_FAILED ${p.packageName} ${retryError.javaClass.simpleName}")
+                                            }
+                                        }
+                                    }
+                                }
                             } catch (t: Throwable) {
+                                (activeGuard ?: preparedGuard)?.cancelAttempt()
+                                preparedGuard = null
                                 HostStatus.report(
                                     app,
                                     "ERROR",
@@ -679,20 +739,18 @@ class HookEntry : XposedModule() {
     }.onFailure { log("PAGE_UNSUPPORTED ${it.javaClass.simpleName}: ${it.message}") }.isSuccess
 
     private fun isVerifiedAndroid17Target(loader: ClassLoader?): Boolean =
-        Build.VERSION.SDK_INT == 37 && "samsung".equals(Build.MANUFACTURER, ignoreCase = true) &&
-            DexSymbols.provenTarget(loader)
+        Build.VERSION.SDK_INT >= 37 && DexSymbols.provenTarget(loader)
 
     private fun installLauncher(p: HookEntry.TargetPackage, app: Application) {
         if (HookEntry.LAUNCHER != p.packageName || HookEntry.LAUNCHER != p.processName) return
         try {
             if (
                 (!HookCompatibility.isCurrentSupported() && !isVerifiedAndroid17Target(p.classLoader)) ||
-                    !"samsung".equals(Build.MANUFACTURER, ignoreCase = true) ||
                     Process.myUid() / 100000 != 0 ||
                     p.appInfo == null
             ) {
                 HookEntry.log(
-                    "UNSUPPORTED: manufacturer, SDK, owner user or host contract."
+                    "UNSUPPORTED: SDK, owner user or host contract."
                 )
                 return
             }

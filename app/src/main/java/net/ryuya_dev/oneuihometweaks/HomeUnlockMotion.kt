@@ -157,7 +157,7 @@ internal class HomeUnlockMotion {
 
         fun usesLauncherOnly(): Boolean = Build.VERSION.SDK_INT in 35..36
 
-        fun supportsDevice(): Boolean =
-            Build.VERSION.SDK_INT in 35..37 && Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+        /** メーカー名縛りを廃止し、対象 SDK とランチャー契約の一致で判定する。 */
+        fun supportsDevice(): Boolean = Build.VERSION.SDK_INT in 35..37
     }
 }

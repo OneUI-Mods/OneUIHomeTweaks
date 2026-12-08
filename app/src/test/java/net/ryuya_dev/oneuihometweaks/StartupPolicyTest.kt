@@ -68,4 +68,13 @@ open class StartupPolicyTest {
             StartupPolicy.classifyExit(StartupPolicy.REASON_CRASH_NATIVE, 230, null),
         )
     }
+
+    @Test
+    open fun resetEpochResetsBlockOnlyWhenUpdated() {
+        assertFalse(StartupPolicy.shouldResetBlockForEpoch(0L, 0L))
+        assertFalse(StartupPolicy.shouldResetBlockForEpoch(100L, 0L))
+        assertFalse(StartupPolicy.shouldResetBlockForEpoch(100L, 100L))
+        assertTrue(StartupPolicy.shouldResetBlockForEpoch(0L, 100L))
+        assertTrue(StartupPolicy.shouldResetBlockForEpoch(100L, 101L))
+    }
 }
