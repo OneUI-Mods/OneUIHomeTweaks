@@ -116,6 +116,8 @@
   <string name="focus_dispatched">State dispatched (notification unverified)</string>
   <string name="folder_return">Return to the folder after closing an app</string>
   <string name="folder_return_note">When enabled, a Home gesture returns to the folder used to launch the app. When disabled, it returns to Home with the folder closed. Applies to the next Home gesture; turning off launcher tweaks restores the original behavior.</string>
+  <string name="home_skip_icon_blur">Disable icon &amp; widget blur on Home return</string>
+  <string name="home_skip_icon_blur_note">When enabled, skips the blur applied to Home icons and widgets while closing an app, keeping only the wallpaper blur. Applies to the next return to Home; turning off launcher tweaks restores the original behavior.</string>
 
     <string name="layout_diagnostics">Layout protection and diagnostics</string>
     <string name="layout_note">Protect DIY Home from temporary rotation dimensions. Requires the supported Android 17 / One UI 9 BZI9 build. Previously saved position changes are not automatically reverted.</string>

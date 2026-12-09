@@ -123,4 +123,39 @@ class RecentsLiveReturnGeometryTest {
         assertEquals(72f, frame.cornerRadius, 1e-4f)
         assertEquals(0.8f, frame.recentsAlpha, 1e-5f)
     }
+
+    @Test
+    fun canAnimateReturnAcceptsMinorHomeUpTiltSkewAndInterpolatesToZeroSkew() {
+        val tiltedMatrix = floatArrayOf(
+            0.55f, 0.046f, 600f,
+            -0.02f, 0.55f, 280f,
+            0f, 0f, 1f,
+        )
+        assertTrue(RecentsLiveReturnGeometry.canAnimateReturn(tiltedMatrix, 3120, 1440))
+
+        val start = RecentsLiveReturnStart(
+            scaleX = 0.55f,
+            scaleY = 0.55f,
+            translateX = 600f,
+            translateY = 280f,
+            cropLeft = 0,
+            cropTop = 0,
+            cropRight = 3120,
+            cropBottom = 1440,
+            cornerRadius = 64f,
+            sourceWidth = 3120,
+            sourceHeight = 1440,
+            skewX = 0.046f,
+            skewY = -0.02f,
+        )
+        val mid = RecentsLiveReturnGeometry.interpolate(start, 0.5f)
+        assertTrue(mid.hasSkew)
+        assertEquals(0.023f, mid.skewX, 1e-5f)
+        assertEquals(-0.01f, mid.skewY, 1e-5f)
+
+        val end = RecentsLiveReturnGeometry.interpolate(start, 1f)
+        assertFalse(end.hasSkew)
+        assertEquals(0f, end.skewX, 0f)
+        assertEquals(0f, end.skewY, 0f)
+    }
 }

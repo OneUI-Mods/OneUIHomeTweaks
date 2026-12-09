@@ -180,6 +180,12 @@ class MainActivity : AppCompatActivity() {
             R.string.mode_native_auto, R.string.mode_black, R.string.mode_white, R.string.mode_off)
         bindSwitch(page, R.id.home_enabled, "home_enabled", updateFocus = true)
         bindSwitch(page, R.id.folder_return, "folder_return")
+        bindSwitch(
+            page,
+            R.id.home_skip_icon_blur,
+            LauncherTransitionIconBlur.KEY,
+            default = LauncherTransitionIconBlur.DEFAULT_ENABLED,
+        )
         bindSwitch(page, R.id.home_graphics_trim, LauncherGraphicsTrim.KEY, default = false)
         bindSwitch(
             page,

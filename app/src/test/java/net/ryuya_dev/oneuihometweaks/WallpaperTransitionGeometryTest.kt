@@ -266,4 +266,49 @@ class WallpaperTransitionGeometryTest {
         )
         assertEquals(WallpaperBounds(0, 0, 1440, 3120), displayFallback)
     }
+
+    @Test
+    fun shortEdgeClampEliminatesBlackGapAcrossPortraitAndLandscapeOrientations() {
+        val landscapeBounds = WallpaperBounds(0, 0, 3120, 1440)
+        assertTrue(WallpaperTransitionGeometry.shouldClampToShortEdge(landscapeBounds, 3120, 1440))
+        assertTrue(WallpaperTransitionGeometry.shouldClampToShortEdge(landscapeBounds, 1440, 3120))
+        assertFalse(
+            WallpaperTransitionGeometry.shouldClampToShortEdge(
+                WallpaperBounds(0, 0, 1440, 3120),
+                1440,
+                3120,
+            ),
+        )
+        assertTrue(
+            WallpaperTransitionGeometry.shouldClampToShortEdge(
+                WallpaperBounds(0, 0, 1440, 3120),
+                3120,
+                1440,
+            ),
+        )
+
+        val clamped = WallpaperTransitionGeometry.computeScaleTransform(
+            scale = 1.4f,
+            bounds = landscapeBounds,
+            clampToShortEdge = true,
+        )
+        // 短辺 1440 基準で minTranslate = 1440 * (1 - 1.4) = -576 にクランプされるため、
+        // 縦向き固定壁紙 (1440x3120) 上でも横向きリーシュ (3120x1440) 上でも黒帯が 0px になる。
+        assertEquals(-576f, clamped.translateX, 1e-3f)
+        assertEquals(-288f, clamped.translateY, 1e-3f)
+        assertTrue(clamped.translateX <= 0f)
+        assertTrue(1440f * clamped.scale + clamped.translateX >= 1440f)
+        assertTrue(3120f * clamped.scale + clamped.translateX >= 3120f)
+        assertTrue(clamped.translateY <= 0f)
+        assertTrue(1440f * clamped.scale + clamped.translateY >= 1440f)
+        assertTrue(3120f * clamped.scale + clamped.translateY >= 3120f)
+    }
+
+    @Test
+    fun finishIdentityResetSkipsMidZoomLeashToPreventSnapFlash() {
+        assertTrue(WallpaperTransitionGeometry.shouldResetToIdentityOnFinish(1.0f))
+        assertTrue(WallpaperTransitionGeometry.shouldResetToIdentityOnFinish(1.02f))
+        assertFalse(WallpaperTransitionGeometry.shouldResetToIdentityOnFinish(1.25f))
+        assertFalse(WallpaperTransitionGeometry.shouldResetToIdentityOnFinish(1.4f))
+    }
 }

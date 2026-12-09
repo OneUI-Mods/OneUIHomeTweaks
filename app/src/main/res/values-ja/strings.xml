@@ -116,6 +116,8 @@
   <string name="focus_dispatched">設定送信済み（通知は未検証）</string>
   <string name="folder_return">アプリを閉じたらフォルダ内へ戻る</string>
   <string name="folder_return_note">ONではホームジェスチャーで起動元のフォルダへ戻ります。OFFではフォルダを閉じたホームへ戻ります。次のホームジェスチャーから反映され、ホームの変更をOFFにすると純正の動作へ戻ります。</string>
+  <string name="home_skip_icon_blur">ホーム復帰時のアイコン・ウィジェットブラーを無効化</string>
+  <string name="home_skip_icon_blur_note">ONではアプリを閉じてホームへ戻る際のアイコンやウィジェットのぼかしを省き、壁紙ブラーのみを維持します。次のホーム復帰から反映され、ホームの変更をOFFにすると純正の動作へ戻ります。</string>
 
     <string name="layout_diagnostics">配置の保護と診断</string>
     <string name="layout_note">回転途中の寸法でDIY Homeの配置が保存されるのを防ぎます。Android 17 / One UI 9 BZI9の対応版が対象です。既に保存されたずれは自動で巻き戻しません。</string>

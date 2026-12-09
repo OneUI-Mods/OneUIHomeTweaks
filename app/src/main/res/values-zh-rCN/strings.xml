@@ -116,6 +116,8 @@
   <string name="focus_dispatched">已发送设置（通知未经验证）</string>
   <string name="folder_return">关闭应用后返回文件夹</string>
   <string name="folder_return_note">开启时，主页手势会返回启动应用的文件夹。关闭时，会返回文件夹已关闭的主屏幕。从下次主页手势起生效；关闭主屏幕修改后恢复原有行为。</string>
+  <string name="home_skip_icon_blur">禁用返回主屏幕时的图标与小组件模糊</string>
+  <string name="home_skip_icon_blur_note">开启时，关闭应用返回主屏幕将跳过图标与小组件模糊，仅保留壁纸模糊。从下次返回主屏幕起生效；关闭主屏幕修改后恢复原有行为。</string>
 
     <string name="layout_diagnostics">布局保护与诊断</string>
     <string name="layout_note">防止在旋转期间使用临时尺寸保存 DIY Home 布局。需要受支持的 Android 17 / One UI 9 BZI9 版本。不会自动还原已保存的位置更改。</string>

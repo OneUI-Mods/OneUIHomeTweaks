@@ -133,6 +133,7 @@ internal object LauncherWallpaperTransitionHooks {
         val installed = mutableListOf<ModernHook.Handle>()
         val targetBoundsLock = Any()
         val targetBoundsByLeash = WeakHashMap<SurfaceControl, WallpaperBounds>()
+        val lastScaleByLeash = WeakHashMap<SurfaceControl, Float>()
         val loggedScaleLeashes = WeakHashMap<SurfaceControl, Boolean>()
         val hookedRunnerClasses = HashSet<Class<*>>()
         val targetAccess = resolveRemoteTargetAccess(loader)
@@ -305,7 +306,19 @@ internal object LauncherWallpaperTransitionHooks {
                             "display=${sizeScratch.x}x${sizeScratch.y} rot=$rotation active=${activeBounds.width}x${activeBounds.height}",
                     )
                 }
-                val transform = WallpaperTransitionGeometry.computeScaleTransform(scale, activeBounds)
+                val clampToShortEdge = WallpaperTransitionGeometry.shouldClampToShortEdge(
+                    activeBounds = activeBounds,
+                    displayWidth = if (rotation != null) sizeScratch.x else 0,
+                    displayHeight = if (rotation != null) sizeScratch.y else 0,
+                )
+                val transform = WallpaperTransitionGeometry.computeScaleTransform(
+                    scale = scale,
+                    bounds = activeBounds,
+                    clampToShortEdge = clampToShortEdge,
+                )
+                synchronized(targetBoundsLock) {
+                    lastScaleByLeash[surface] = transform.scale
+                }
                 val tracing = Trace.isEnabled()
                 if (tracing) Trace.beginSection("OneUI wallpaper sync scale")
                 try {
@@ -349,13 +362,19 @@ internal object LauncherWallpaperTransitionHooks {
             }
 
             // クローズ遷移終了時に壁紙サーフェスが拡大・ズレたまま残らないよう単位行列へ同期リセットする。
+            // ただし拡大途中の中断（回転切替・連続ジェスチャ等）では 1.0 へ急スナップさせずフラッシュを防ぐ。
             installed += ModernHook.aroundMethod(endMethod) { chain ->
                 val owner = chain.thisObject
                 if (owner != null) {
                     val surface = surfaceField.get(owner) as? SurfaceControl
                     if (surface != null) {
                         HomeFolderBridgeBlur.onWallpaperLeashEnded(surface)
-                        if (!isOpenField.getBoolean(owner) && surface.isValid) {
+                        val lastScale = synchronized(targetBoundsLock) { lastScaleByLeash[surface] } ?: 1.0f
+                        if (
+                            !isOpenField.getBoolean(owner) &&
+                            surface.isValid &&
+                            WallpaperTransitionGeometry.shouldResetToIdentityOnFinish(lastScale)
+                        ) {
                             applyTransform(
                                 surface = surface,
                                 transform = WallpaperTransitionGeometry.IDENTITY_TRANSFORM,
@@ -383,13 +402,20 @@ internal object LauncherWallpaperTransitionHooks {
                         capturedSurface = surfaceField.get(owner) as? SurfaceControl
                         surfaceField.set(owner, null)
                     }
+                    var lastScale = 1.0f
                     if (capturedSurface != null) {
                         HomeFolderBridgeBlur.onWallpaperLeashEnded(capturedSurface)
                         synchronized(targetBoundsLock) {
                             targetBoundsByLeash.remove(capturedSurface)
+                            lastScale = lastScaleByLeash.remove(capturedSurface) ?: 1.0f
                         }
                     }
-                    if (capturedSurface != null && capturedSurface.isValid && !isOpenField.getBoolean(owner)) {
+                    if (
+                        capturedSurface != null &&
+                        capturedSurface.isValid &&
+                        !isOpenField.getBoolean(owner) &&
+                        WallpaperTransitionGeometry.shouldResetToIdentityOnFinish(lastScale)
+                    ) {
                         applyTransform(
                             surface = capturedSurface,
                             transform = WallpaperTransitionGeometry.IDENTITY_TRANSFORM,
@@ -437,6 +463,7 @@ internal object LauncherWallpaperTransitionHooks {
             HomeFolderBridgeBlur.resetForRetirement()
             synchronized(targetBoundsLock) {
                 targetBoundsByLeash.clear()
+                lastScaleByLeash.clear()
                 loggedScaleLeashes.clear()
                 hookedRunnerClasses.clear()
             }

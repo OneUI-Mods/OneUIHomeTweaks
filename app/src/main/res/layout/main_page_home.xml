@@ -94,6 +94,20 @@
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
+    <!-- Skip home return icon/widget blur -->
+    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
+      <LinearLayout style="@style/TweaksCardBody">
+        <com.google.android.material.materialswitch.MaterialSwitch
+          android:id="@+id/home_skip_icon_blur"
+          style="@style/TweaksSwitch"
+          android:saveEnabled="false"
+          android:text="@string/home_skip_icon_blur" />
+        <TextView
+          style="@style/TweaksNote"
+          android:text="@string/home_skip_icon_blur_note" />
+      </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+
     <!-- Graphics trim -->
     <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
       <LinearLayout style="@style/TweaksCardBody">

@@ -116,6 +116,8 @@
   <string name="focus_dispatched">설정 전송됨(알림 미검증)</string>
   <string name="folder_return">앱을 닫으면 폴더로 돌아가기</string>
   <string name="folder_return_note">켜면 홈 제스처로 앱을 실행한 폴더로 돌아갑니다. 끄면 폴더를 닫은 홈 화면으로 돌아갑니다. 다음 홈 제스처부터 적용되며 홈 변경을 끄면 기본 동작으로 돌아갑니다.</string>
+  <string name="home_skip_icon_blur">홈 복귀 시 아이콘·위젯 블러 비활성화</string>
+  <string name="home_skip_icon_blur_note">켜면 앱을 닫고 홈으로 돌아갈 때 아이콘과 위젯의 블러를 생략하고 배경화면 블러만 유지합니다. 다음 홈 복귀부터 적용되며 홈 변경을 끄면 기본 동작으로 돌아갑니다.</string>
 
     <string name="layout_diagnostics">배치 보호 및 진단</string>
     <string name="layout_note">회전 중 임시 크기로 DIY Home 배치가 저장되는 것을 막고 안정된 상태에서 기본 배치 보정을 진행합니다. 지원되는 Android 17 / One UI 9 BZI9 버전이 필요합니다. 이미 저장된 위치 변경은 자동으로 되돌리지 않습니다.</string>

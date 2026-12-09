@@ -8,34 +8,54 @@ import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 
 /**
- * Optionally skips the stock per-icon blur during Home app transitions; the wallpaper blur is unchanged.
+ * ホーム画面復帰アニメーション中に純正 `BlurAnimator` が全アイコン・ウィジェットへ適用する
+ * 個別 `RenderEffect` ブラー（`iconBlur`）をスキップし、壁紙ブラーのみを滑らかに維持するフック。
  *
- * Stock BlurAnimator sets a RenderEffect on every visible icon and widget, so HWUI allocates and re-renders
- * about fifty layers on each return to Home. Without it the first Home frames need only a few GPU allocations.
+ * 純正 `BlurAnimator` はホーム着地時に表示中の全アイコン・ウィジェットへ個別に `RenderEffect` を掛けるため、
+ * 約 50 枚のレイヤー再描画と 7〜8 フレームに渡るホーム全体の白ボケが発生する。
+ * `start` 完了直後に `visibleChildViews` を空へ差し替えることで、壁紙ブラーの演出を損なわずに
+ * アイコン・ウィジェットのボケと初回フレームの GPU 確保負荷を解消する。
  */
 internal object LauncherTransitionIconBlur {
+    const val KEY = "home_skip_icon_blur"
+    const val DEFAULT_ENABLED = false
+
     private const val ANIMATOR = "com.honeyspace.transition.anim.BlurAnimator"
 
+    @Volatile private var enabled: Boolean = false
+
+    fun setEnabled(active: Boolean) {
+        enabled = active
+    }
+
     fun install(app: Application, loader: ClassLoader) {
-        if (Build.VERSION.SDK_INT != 37 || !HookCompatibility.matchesClockBuild(37, Build.DISPLAY)) return
+        if (Build.VERSION.SDK_INT < 35) return
         try {
-            @Suppress("DEPRECATION")
-            val version = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
-            if (!HookCompatibility.matchesLauncherVersion(37, version)) return
             val animator = DexSymbols.findClass(ANIMATOR, loader)
-            val start = animator.declaredMethods.single {
-                it.name == "start" && it.parameterTypes.size == 3 && it.parameterTypes[0] == ViewGroup::class.java
-            }
+            val start = animator.declaredMethods.singleOrNull {
+                it.name == "start" &&
+                    it.parameterTypes.size == 3 &&
+                    it.parameterTypes[0] == ViewGroup::class.java &&
+                    it.parameterTypes[2] == Boolean::class.javaPrimitiveType
+            } ?: return
             val children = animator.compatibleDeclaredField("visibleChildViews").apply { isAccessible = true }
             check(List::class.java.isAssignableFrom(children.type))
             ModernHook.aroundMethod(start) { chain ->
                 val result = chain.proceed()
-                // The stock animator then drives only the wallpaper blur and clears an empty icon list.
-                chain.thisObject?.let { children.set(it, mutableListOf<View>()) }
+                // 壁紙ブラー（spaceRootView.semSetBlurInfo）はそのまま動かし、
+                // 設定が有効なときだけアイコン・ウィジェット側の対象一覧を空にする。
+                if (enabled) {
+                    chain.thisObject?.let { children.set(it, mutableListOf<View>()) }
+                }
                 result
+            }
+            ModernHook.onGenerationRetired {
+                enabled = false
             }
             HookEntry.log("LAUNCHER_SKIP_ICON_BLUR_READY")
         } catch (error: Exception) {
+            HookEntry.log("LAUNCHER_SKIP_ICON_BLUR_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}")
+        } catch (error: LinkageError) {
             HookEntry.log("LAUNCHER_SKIP_ICON_BLUR_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}")
         }
     }

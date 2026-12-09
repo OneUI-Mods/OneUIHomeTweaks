@@ -798,9 +798,7 @@ class HookEntry : XposedModule() {
             if (BuildConfig.LAUNCHER_PREUPLOAD_WIDGET_BITMAPS) {
                 LauncherWidgetBitmapPreupload.install(app)
             }
-            if (BuildConfig.LAUNCHER_SKIP_ICON_BLUR) {
-                LauncherTransitionIconBlur.install(app, p.classLoader)
-            }
+            LauncherTransitionIconBlur.install(app, p.classLoader)
             unlockMotion.install(p.classLoader, app.applicationInfo.sourceDir)
             recentsThumbnailCache.install(p.classLoader, app.applicationInfo.sourceDir)
             if (Build.VERSION.SDK_INT == 37) {
@@ -1198,6 +1196,7 @@ class HookEntry : XposedModule() {
             var animateUnlock = false
             var iconOverlapFix = true
             var trimGraphics = false
+            var skipIconBlur = LauncherTransitionIconBlur.DEFAULT_ENABLED
             var recentsThumbnailDiet = RecentsThumbnailCachePolicy.DEFAULT_ENABLED
             var master: Boolean = false
             var pageMode: Boolean = false
@@ -1224,6 +1223,8 @@ class HookEntry : XposedModule() {
                     iconOverlapFix = overlapColumn < 0 || cursor.getInt(overlapColumn) != 0
                     val trimColumn = cursor.getColumnIndex(LauncherGraphicsTrim.KEY)
                     trimGraphics = master && trimColumn >= 0 && cursor.getInt(trimColumn) != 0
+                    val skipIconBlurColumn = cursor.getColumnIndex(LauncherTransitionIconBlur.KEY)
+                    skipIconBlur = master && skipIconBlurColumn >= 0 && cursor.getInt(skipIconBlurColumn) != 0
                     val thumbDietColumn = cursor.getColumnIndex(RecentsThumbnailCachePolicy.KEY)
                     recentsThumbnailDiet =
                         master &&
@@ -1268,6 +1269,7 @@ class HookEntry : XposedModule() {
             val currentUnlockMotion = animateUnlock
             val currentOverlapFix = master && iconOverlapFix
             val currentTrimGraphics = trimGraphics
+            val currentSkipIconBlur = skipIconBlur || BuildConfig.LAUNCHER_SKIP_ICON_BLUR
             val currentRecentsThumbnailDiet = recentsThumbnailDiet
             val currentDiyGrid: Boolean = diyGridMode
             val currentAvoidWidgets = avoidWidgets
@@ -1290,6 +1292,7 @@ class HookEntry : XposedModule() {
                     unlockMotion.configure(currentUnlockMotion)
                     iconOverlap.setEnabled(currentOverlapFix)
                     launcherGraphicsTrim?.setEnabled(currentTrimGraphics)
+                    LauncherTransitionIconBlur.setEnabled(currentSkipIconBlur)
                     recentsThumbnailCache.setEnabled(currentRecentsThumbnailDiet)
                     diyWidgets.setEnabled(currentAvoidWidgets)
                     diyGrid.setEnabled(currentDiyGrid)

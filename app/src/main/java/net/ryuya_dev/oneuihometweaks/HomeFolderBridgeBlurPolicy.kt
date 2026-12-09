@@ -12,6 +12,23 @@ internal object HomeFolderBridgeBlurPolicy {
     const val MAX_BLUR_RADIUS_PX: Int = 1000
     const val DEFAULT_ALPHA_255: Int = 255
     const val BRIDGE_LAYER_Z: Int = 100
+    private const val FULL_SCREEN_REGION_RATIO: Float = 0.9f
+
+    /**
+     * `BlurRegion` の矩形がルート画面全体（90% 以上）を覆う全画面ブラーかを判定する。
+     *
+     * ホーム画面上のブラー付きウィジェットや検索バー等の部分ブラーをフォルダ全画面ブラーと誤認しないために使用する。
+     */
+    fun isFullScreenBlurRegion(
+        regionWidth: Int,
+        regionHeight: Int,
+        rootWidth: Int,
+        rootHeight: Int,
+    ): Boolean {
+        if (rootWidth <= 0 || rootHeight <= 0 || regionWidth <= 0 || regionHeight <= 0) return false
+        return regionWidth >= rootWidth * FULL_SCREEN_REGION_RATIO &&
+            regionHeight >= rootHeight * FULL_SCREEN_REGION_RATIO
+    }
 
     /**
      * ランチャー背景ブラーの再現に必要な最小パラメータ群。

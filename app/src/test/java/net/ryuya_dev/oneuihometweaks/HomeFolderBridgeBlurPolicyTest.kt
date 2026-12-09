@@ -99,4 +99,42 @@ class HomeFolderBridgeBlurPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun isFullScreenBlurRegionRejectsHomeWidgetsAndAcceptsFullScreenFolderBlur() {
+        // 通常ホーム画面のバッテリー・ストレージウィジェットや検索バーは全画面ブラーではない。
+        assertFalse(
+            HomeFolderBridgeBlurPolicy.isFullScreenBlurRegion(
+                regionWidth = 640,
+                regionHeight = 320,
+                rootWidth = 1440,
+                rootHeight = 3120,
+            ),
+        )
+        assertFalse(
+            HomeFolderBridgeBlurPolicy.isFullScreenBlurRegion(
+                regionWidth = 1320,
+                regionHeight = 160,
+                rootWidth = 1440,
+                rootHeight = 3120,
+            ),
+        )
+        // フォルダ開状態等の全画面背景ブラーのみを許可する。
+        assertTrue(
+            HomeFolderBridgeBlurPolicy.isFullScreenBlurRegion(
+                regionWidth = 1440,
+                regionHeight = 3120,
+                rootWidth = 1440,
+                rootHeight = 3120,
+            ),
+        )
+        assertTrue(
+            HomeFolderBridgeBlurPolicy.isFullScreenBlurRegion(
+                regionWidth = 1300,
+                regionHeight = 2820,
+                rootWidth = 1440,
+                rootHeight = 3120,
+            ),
+        )
+    }
 }

@@ -47,16 +47,45 @@ class RecentsLiveBlur(loader: ClassLoader?) {
     private val viewPath: Field
     private val backdrops: MutableList<Backdrop?> = ArrayList()
     private val state = RecentsLiveBlurState()
+    private val layerLock = Any()
     private var effectLayer: SurfaceControl? = null
     private var parentSurface: SurfaceControl? = null
     private var appLeash: SurfaceControl? = null
+    private var recentsLeash: SurfaceControl? = null
     private var viewport: Rect? = null
     private var blurRadius: Int = 0
     private var blurColorCurve: Any? = null
     private var blurAlpha: Int = DEFAULT_DRAWABLE_ALPHA
+    @Volatile private var suppressIncomingNativeRegions: Boolean = false
+
+    /**
+     * ライブカード拡大復帰の完了直後に `RecentsActivity` がまだ画面上で閉じる前の 1 フレームで
+     * ネイティブ `BackgroundBlurDrawable` が復元されて全画面ブラーフラッシュするのを防ぐため、
+     * 復元処理を `RecentsActivity` 退避後へ遅延実行するためのハンドル。
+     */
+    internal class DeferredNativeRestore(
+        private val backdrops: List<Backdrop>,
+        private val setRadius: Method,
+    ) {
+        private var restored = false
+
+        fun restoreNow() {
+            if (restored) return
+            restored = true
+            for (b in backdrops) {
+                runCatching {
+                    val view = b.view
+                    val drawable = b.drawable
+                    if (view != null && drawable != null && view.background === drawable) {
+                        setRadius.invoke(drawable, b.radius)
+                    }
+                }
+            }
+        }
+    }
 
     @JvmRecord
-    private data class Backdrop(
+    internal data class Backdrop(
         val view: View?,
         val drawable: Drawable?,
         val radius: Int,
@@ -123,7 +152,7 @@ class RecentsLiveBlur(loader: ClassLoader?) {
     }
 
     @Throws(Exception::class)
-    fun bind(root: View, app: SurfaceControl?): Boolean {
+    fun bind(root: View, app: SurfaceControl?, recents: SurfaceControl? = null): Boolean {
         clear()
         collect(root, root, 0)
         if (backdrops.isEmpty()) return false
@@ -140,20 +169,23 @@ class RecentsLiveBlur(loader: ClassLoader?) {
                 hasResolvedParams = true
             }
         }
-        viewport = Rect(0, 0, root.getWidth(), root.getHeight())
-        appLeash = app
-        if (blurRadius > 0) {
-            val builder = builderType.getConstructor().newInstance()
-            setName.invoke(builder, "OneUiRecentsWallpaperBlur")
-            setEffect.invoke(builder)
-            val owner = viewRoot.invoke(root)
-            if (owner == null) return false
-            val parent: SurfaceControl? = rootSurface.invoke(owner) as SurfaceControl?
-            if (rootView.invoke(owner) !== root || parent == null || !parent.isValid()) return false
-            setParent.invoke(builder, parent)
-            parentSurface = parent
-            effectLayer = build.invoke(builder) as SurfaceControl?
-            if (!effectLayer!!.isValid()) return false
+        synchronized(layerLock) {
+            viewport = Rect(0, 0, root.getWidth(), root.getHeight())
+            appLeash = app
+            recentsLeash = recents
+            if (blurRadius > 0) {
+                val builder = builderType.getConstructor().newInstance()
+                setName.invoke(builder, "OneUiRecentsWallpaperBlur")
+                setEffect.invoke(builder)
+                val owner = viewRoot.invoke(root)
+                if (owner == null) return false
+                val parent: SurfaceControl? = rootSurface.invoke(owner) as SurfaceControl?
+                if (rootView.invoke(owner) !== root || parent == null || !parent.isValid()) return false
+                setParent.invoke(builder, parent)
+                parentSurface = parent
+                effectLayer = build.invoke(builder) as SurfaceControl?
+                if (!effectLayer!!.isValid()) return false
+            }
         }
         return true
     }
@@ -168,6 +200,7 @@ class RecentsLiveBlur(loader: ClassLoader?) {
     fun suppressNativeBlur() {
         if (blurRadius <= 0 || !valid()) return
         if (!state.beginPreDrawSuppression()) return
+        suppressIncomingNativeRegions = true
         for (b in backdrops) setRadius.invoke(b!!.drawable, 0)
     }
 
@@ -216,9 +249,11 @@ class RecentsLiveBlur(loader: ClassLoader?) {
             return false
         }
         if (action.suppressNative) {
+            suppressIncomingNativeRegions = true
             for (b in backdrops) setRadius.invoke(b!!.drawable, 0)
         }
         if (action.showLayer) {
+            suppressIncomingNativeRegions = true
             writeShowLayer(tx)
         } else if (action.reanchorToApp) {
             val sc = effectLayer
@@ -236,35 +271,88 @@ class RecentsLiveBlur(loader: ClassLoader?) {
     @Throws(Exception::class)
     fun applyDeferredShow(tx: Transaction): Boolean {
         if (!valid() || !state.commitDeferredShow()) return false
+        suppressIncomingNativeRegions = true
         writeShowLayer(tx)
         return true
     }
 
+    /**
+     * 独自エフェクトレイヤー（`OneUiRecentsWallpaperBlur`）がネイティブブラーを代替中かを返す。
+     *
+     * RenderThread からも参照されるためロックフリーの揮発フラグで高速判定する。
+     */
+    fun isSuppressingNativeBlur(): Boolean = suppressIncomingNativeRegions
+
+    /**
+     * `VRI[RecentsActivity].dispatchBlurRegionsEx` がライブ表示中に新しいブラー値（半径・透過率・
+     * `ColorCurve`）を通知してきた際、ネイティブ側を抑止したまま独自エフェクトレイヤーへ動的反映する。
+     *
+     * これにより、One UI の `WallpaperBlurView` が再設定されても二重ブラー・二重 ColorCurve にならず、
+     * かつスワイプキャンセル等でブラー強度が変化した際も滑らかに追従する。
+     */
+    fun syncLiveBlurFromRegions(radius: Int, alpha255: Int, colorCurve: Any?) {
+        val clampedRadius = radius.coerceIn(0, 1000)
+        val clampedAlpha = alpha255.coerceIn(0, DEFAULT_DRAWABLE_ALPHA)
+        synchronized(layerLock) {
+            val sc = effectLayer ?: return
+            if (!sc.isValid || !state.layerShown) return
+            val nextCurve = colorCurve ?: blurColorCurve
+            if (
+                clampedRadius == blurRadius &&
+                    clampedAlpha == blurAlpha &&
+                    nextCurve === blurColorCurve
+            ) {
+                return
+            }
+            blurRadius = clampedRadius
+            blurAlpha = clampedAlpha
+            blurColorCurve = nextCurve
+            runCatching {
+                Transaction().use { tx ->
+                    setBackgroundBlur.invoke(tx, sc, clampedRadius)
+                    val curveSetter = setBackgroundBlurColorCurve
+                    if (nextCurve != null && curveSetter != null) {
+                        curveSetter.invoke(tx, sc, nextCurve)
+                    }
+                    tx.setAlpha(sc, RecentsLiveBlurState.normalizeBackdropAlpha(clampedAlpha))
+                    if (clampedRadius > 0 && clampedAlpha > 0) {
+                        showLayer.invoke(tx, sc)
+                    } else {
+                        hideLayer.invoke(tx, sc)
+                    }
+                    tx.apply()
+                }
+            }
+        }
+    }
+
     @Throws(Exception::class)
     private fun writeShowLayer(tx: Transaction) {
-        if (effectLayer != null) {
-            cropLayer.invoke(tx, effectLayer, viewport)
-            setBackgroundBlur.invoke(tx, effectLayer, blurRadius)
-            val curve = blurColorCurve
-            val curveSetter = setBackgroundBlurColorCurve
-            val appliedColorCurve =
-                if (curve != null && curveSetter != null) {
-                    curveSetter.invoke(tx, effectLayer, curve)
-                    true
-                } else {
-                    false
-                }
-            relativeLayer.invoke(tx, effectLayer, appLeash, -1)
-            tx.setAlpha(effectLayer!!, RecentsLiveBlurState.normalizeBackdropAlpha(blurAlpha))
-            showLayer.invoke(tx, effectLayer)
-            // フォルダ復帰用の橋渡しブラーが壁紙直上に残っていれば、Recents 専用ブラー表示と
-            // 同一トランザクションで除去し、二重ブラーと1フレーム抜けを防ぐ。
-            HomeFolderBridgeBlur.detachInTransaction(tx, "recents_live_blur_shown")
-            HookEntry.log(
-                "RECENTS_LIVE_BLUR_SEPARATED radius=$blurRadius alpha=$blurAlpha colorCurve=$appliedColorCurve",
-            )
-        } else {
-            HookEntry.log("RECENTS_LIVE_BLUR_SEPARATED radius=$blurRadius")
+        synchronized(layerLock) {
+            if (effectLayer != null) {
+                cropLayer.invoke(tx, effectLayer, viewport)
+                setBackgroundBlur.invoke(tx, effectLayer, blurRadius)
+                val curve = blurColorCurve
+                val curveSetter = setBackgroundBlurColorCurve
+                val appliedColorCurve =
+                    if (curve != null && curveSetter != null) {
+                        curveSetter.invoke(tx, effectLayer, curve)
+                        true
+                    } else {
+                        false
+                    }
+                relativeLayer.invoke(tx, effectLayer, appLeash, -1)
+                tx.setAlpha(effectLayer!!, RecentsLiveBlurState.normalizeBackdropAlpha(blurAlpha))
+                showLayer.invoke(tx, effectLayer)
+                // フォルダ復帰用の橋渡しブラーが壁紙直上に残っていれば、Recents 専用ブラー表示と
+                // 同一トランザクションで除去し、二重ブラーと1フレーム抜けを防ぐ。
+                HomeFolderBridgeBlur.detachInTransaction(tx, "recents_live_blur_shown")
+                HookEntry.log(
+                    "RECENTS_LIVE_BLUR_SEPARATED radius=$blurRadius alpha=$blurAlpha colorCurve=$appliedColorCurve",
+                )
+            } else {
+                HookEntry.log("RECENTS_LIVE_BLUR_SEPARATED radius=$blurRadius")
+            }
         }
     }
 
@@ -272,6 +360,7 @@ class RecentsLiveBlur(loader: ClassLoader?) {
     fun restore(tx: Transaction?) {
         val action = state.beginRestore(deferLayerHide = false)
         if (!action.restoreNative && !action.hideLayer) return
+        suppressIncomingNativeRegions = false
         if (action.restoreNative) {
             for (b in backdrops) if (b!!.view!!.getBackground() === b!!.drawable)
                 setRadius.invoke(b!!.drawable, b!!.radius)
@@ -290,6 +379,7 @@ class RecentsLiveBlur(loader: ClassLoader?) {
     @Throws(Exception::class)
     fun restoreDeferred(tx: Transaction?): Boolean {
         val action = state.beginRestore(deferLayerHide = true)
+        suppressIncomingNativeRegions = false
         if (action.restoreNative) {
             for (b in backdrops) if (b!!.view!!.getBackground() === b!!.drawable)
                 setRadius.invoke(b!!.drawable, b!!.radius)
@@ -354,17 +444,21 @@ class RecentsLiveBlur(loader: ClassLoader?) {
     @Throws(Exception::class)
     fun detachToTransaction(tx: Transaction) {
         val sc = effectLayer
-        val anchor = parentSurface
+        val recentsAnchor = recentsLeash
+        val fallbackAnchor = parentSurface
         if (sc != null && sc.isValid() && state.layerShown) {
             // 直後の finish(manager) により appLeash が次フレームより先に非表示・破棄されても
-            // OneUiRecentsWallpaperBlur が relativeParent 喪失で1フレーム消滅しないよう、
-            // 即時トランザクションで基準レイヤーを生存中の RecentsActivity ルート (z=-1) へ移す。
+            // OneUiRecentsWallpaperBlur が relativeParent 喪失で1フレーム消滅せず、かつ
+            // appLeash (recentsLeash, z=-1) の手前へ飛び出してライブカードを覆い隠さないよう、
+            // recentsLeash 基準の z=-2 へ即時再アンカーする。
             runCatching {
                 Transaction().use { reanchor ->
-                    if (anchor != null && anchor.isValid()) {
-                        relativeLayer.invoke(reanchor, sc, anchor, -1)
-                    } else {
-                        reanchor.setLayer(sc, -1)
+                    when {
+                        recentsAnchor != null && recentsAnchor.isValid() ->
+                            relativeLayer.invoke(reanchor, sc, recentsAnchor, -2)
+                        fallbackAnchor != null && fallbackAnchor.isValid() ->
+                            relativeLayer.invoke(reanchor, sc, fallbackAnchor, -1)
+                        else -> reanchor.setLayer(sc, -2)
                     }
                     reanchor.apply()
                 }
@@ -378,6 +472,38 @@ class RecentsLiveBlur(loader: ClassLoader?) {
             sc.release()
         }
         resetFields()
+    }
+
+    /**
+     * ライブカード拡大復帰の最終フレーム用: ネイティブ `BackgroundBlurDrawable` の半径を
+     * まだ復元せずに、独自ブラーレイヤーのみを [tx] 内でアトミックに非表示・除去する。
+     *
+     * 戻り値の [DeferredNativeRestore] は `RecentsActivity` が完全にバックグラウンドへ退いた後に
+     * 実行し、`finishController(false, false)` 直後の 1 フレーム全画面ブラーフラッシュを防ぐ。
+     */
+    internal fun removeLayerWithoutNativeRestore(tx: Transaction): DeferredNativeRestore? {
+        val deferred = synchronized(layerLock) {
+            val sc = effectLayer
+            if (sc != null && sc.isValid()) {
+                runCatching {
+                    hideLayer.invoke(tx, sc)
+                    removeLayer.invoke(tx, sc)
+                }.onFailure {
+                    runCatching { sc.release() }
+                }
+            } else if (sc != null) {
+                runCatching { sc.release() }
+            }
+            val snapshot =
+                if (state.nativeSuppressed && backdrops.isNotEmpty()) {
+                    DeferredNativeRestore(backdrops.filterNotNull(), setRadius)
+                } else {
+                    null
+                }
+            resetFieldsLocked()
+            snapshot
+        }
+        return deferred
     }
 
     fun clear() {
@@ -403,7 +529,15 @@ class RecentsLiveBlur(loader: ClassLoader?) {
     }
 
     private fun resetFields() {
+        synchronized(layerLock) {
+            resetFieldsLocked()
+        }
+    }
+
+    private fun resetFieldsLocked() {
+        suppressIncomingNativeRegions = false
         appLeash = null
+        recentsLeash = null
         parentSurface = null
         effectLayer = null
         viewport = null

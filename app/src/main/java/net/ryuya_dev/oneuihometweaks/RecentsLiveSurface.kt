@@ -81,6 +81,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     private val rawTransaction: Field
     private val relativeLayer: Method
     private val rawCornerRadius: Method
+    private val rawSetMatrix: Method?
     private val drawHook: ModernHook.Handle
     private var root: View? = null
     private var scene: View? = null
@@ -124,6 +125,20 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     private var returningToApp: Boolean = false
     private var returnAnimator: ValueAnimator? = null
     private var returnFadeTargets: kotlin.collections.List<Pair<View, Float>> = emptyList()
+    private var pendingReturnRestore: PendingReturnRestore? = null
+    private var pendingReturnRestoreTask: Runnable? = null
+    private val returnMatrix = Matrix()
+    private val returnMatrixValues = FloatArray(9)
+
+    /**
+     * ライブカード拡大復帰後、`RecentsActivity` が完全にバックグラウンドへ退避してから
+     * フェード済み UI・ネイティブブラー半径・穴あきカード表示を安全に復元するための退避状態。
+     */
+    private class PendingReturnRestore(
+        val fadeTargets: kotlin.collections.List<Pair<View, Float>>,
+        val nativeBlur: RecentsLiveBlur.DeferredNativeRestore?,
+        val scene: View?,
+    )
     private var updating: Boolean = false
     private var logged: Boolean = false
     private var visualSuspended: Boolean = false
@@ -336,6 +351,17 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
                     SurfaceControl::class.java,
                     Float::class.javaPrimitiveType,
                 )
+        rawSetMatrix =
+            runCatching {
+                Transaction::class
+                    .java
+                    .compatibleMethod(
+                        "setMatrix",
+                        SurfaceControl::class.java,
+                        Matrix::class.java,
+                        FloatArray::class.java,
+                    )
+            }.getOrNull()
         val applierType =
             DexSymbols.findClass(
                 "com.honeyspace.transition.utils.SurfaceTransactionApplier",
@@ -360,6 +386,17 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
                 object : ModernHook.Callback() {
                     override fun beforeHookedMethod(p: ModernHook.Param) {
                         if (scene == null || p.thisObject !== scene || updating) return
+                        if (returningToApp) {
+                            // 拡大復帰中は appLeash が Recents の手前 (z=+1) で独自アニメ中。
+                            // 残留スプリングスクロールやフェードに伴う再描画で render() が実行され、
+                            // relativeLayer(appLeash, recentsLeash, -1) でブラーの奥へ押し戻される競合を防ぐ。
+                            runCatching {
+                                if (p.args[1] === paints.invoke(scene)) {
+                                    p.args[1] = List.of<Paint?>(clear)
+                                }
+                            }
+                            return
+                        }
                         try {
                             if (p.args[1] !== paints.invoke(scene)) return
                             updating = true
@@ -387,6 +424,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
 
     @Throws(Exception::class)
     fun bind(manager: Any?, target: View?, closingId: Int): Boolean {
+        flushPendingReturnRestore()
         clear(immediate = true)
         if (
             target == null ||
@@ -452,7 +490,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         viewportHeight = root!!.getHeight()
         viewportRotation = root!!.getDisplay().getRotation()
         root!!.getViewTreeObserver().addOnPreDrawListener(preDraw)
-        if (!blur.bind(root!!, appLeash)) {
+        if (!blur.bind(root!!, appLeash, recentsLeash)) {
             clear()
             return false
         }
@@ -658,6 +696,45 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     }
 
     /**
+     * 指定ビューが現在ライブバインド中の `TaskSceneView` 自身であるかを返す。
+     *
+     * Android 17 等で `TaskView.getTasks()` が存在しない環境でも単一ライブカード判定を可能にする。
+     */
+    fun matchesBoundScene(candidate: View?): Boolean = candidate != null && scene != null && candidate === scene
+
+    /**
+     * 独自エフェクトレイヤー（`OneUiRecentsWallpaperBlur`）でネイティブブラーを代替中かを返す。
+     */
+    fun isSuppressingNativeBlur(): Boolean = blur.isSuppressingNativeBlur()
+
+    /**
+     * `VRI[RecentsActivity].dispatchBlurRegionsEx` からの動的ブラー変化を独自レイヤーへ反映する。
+     */
+    fun syncLiveBlurFromRegions(radius: Int, alpha255: Int, colorCurve: Any?) {
+        if (returningToApp) return
+        blur.syncLiveBlurFromRegions(radius, alpha255, colorCurve)
+    }
+
+    /**
+     * ライブカード拡大復帰時に退避しておいた UI 透過率・ネイティブブラー半径・カード再描画を
+     * `RecentsActivity` 退避完了後に安全に復元する。
+     */
+    fun flushPendingReturnRestore() {
+        val task = pendingReturnRestoreTask
+        if (task != null) {
+            pendingReturnRestoreTask = null
+            mainHandler.removeCallbacks(task)
+        }
+        val pending = pendingReturnRestore ?: return
+        pendingReturnRestore = null
+        for ((view, initialAlpha) in pending.fadeTargets) {
+            runCatching { view.alpha = initialAlpha }
+        }
+        pending.nativeBlur?.restoreNow()
+        runCatching { pending.scene?.invalidate() }
+    }
+
+    /**
      * 現在ライブ表示中のアプリリーシュを、再起動を挟まずそのままフルスクリーンへ拡大復帰可能かを判定する。
      */
     fun canAnimateReturnToApp(): Boolean {
@@ -693,19 +770,26 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
             cornerRadius = lastCornerRadius,
             sourceWidth = src.width(),
             sourceHeight = src.height(),
+            skewX = lastLeashValues[Matrix.MSKEW_X],
+            skewY = lastLeashValues[Matrix.MSKEW_Y],
         )
 
         val currentRoot = root
+        val currentScene = scene
         val fadeTargets =
             if (currentRoot != null) collectReturnFadeTargets(currentRoot, blur.backdropViews())
             else emptyList()
         returnFadeTargets = fadeTargets
         returningToApp = true
+        stopParentRecentsScroll(currentScene)
         val animTx = Transaction()
         val animCrop = Rect()
 
-        fun applyReturnFrame(linearFraction: Float) {
-            if (!appSc.isValid) return
+        fun applyReturnFrame(
+            linearFraction: Float,
+            finalizeForAppReturn: Boolean = false,
+        ): RecentsLiveBlur.DeferredNativeRestore? {
+            if (!appSc.isValid) return null
             val clamped = linearFraction.coerceIn(0f, 1f)
             val positionProgress =
                 when {
@@ -733,13 +817,36 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
                     recentsAlpha = recentsAlpha,
                 )
             animCrop.set(frame.cropLeft, frame.cropTop, frame.cropRight, frame.cropBottom)
-            animTx.setScale(appSc, frame.scaleX, frame.scaleY)
-                .setPosition(appSc, frame.translateX, frame.translateY)
-                .setCrop(appSc, animCrop)
+            if (frame.hasSkew && rawSetMatrix != null) {
+                returnMatrixValues[Matrix.MSCALE_X] = frame.scaleX
+                returnMatrixValues[Matrix.MSKEW_X] = frame.skewX
+                returnMatrixValues[Matrix.MTRANS_X] = frame.translateX
+                returnMatrixValues[Matrix.MSKEW_Y] = frame.skewY
+                returnMatrixValues[Matrix.MSCALE_Y] = frame.scaleY
+                returnMatrixValues[Matrix.MTRANS_Y] = frame.translateY
+                returnMatrixValues[Matrix.MPERSP_0] = 0f
+                returnMatrixValues[Matrix.MPERSP_1] = 0f
+                returnMatrixValues[Matrix.MPERSP_2] = 1f
+                returnMatrix.setValues(returnMatrixValues)
+                rawSetMatrix.invoke(animTx, appSc, returnMatrix, returnMatrixValues)
+            } else {
+                animTx.setScale(appSc, frame.scaleX, frame.scaleY)
+                    .setPosition(appSc, frame.translateX, frame.translateY)
+            }
+            animTx.setCrop(appSc, animCrop)
                 .setAlpha(appSc, 1f)
                 .setVisibility(appSc, true)
             runCatching { rawCornerRadius.invoke(animTx, appSc, frame.cornerRadius) }
-            if (recentsSc.isValid) {
+            var deferredBlurRestore: RecentsLiveBlur.DeferredNativeRestore? = null
+            if (finalizeForAppReturn) {
+                // 最終フレームと同一トランザクションで Recents リーシュを完全に非表示化し、
+                // 独自ブラーのみ除去（ネイティブブラーは未復元）とすることで、
+                // finishController(false, false) の 1〜3 フレーム後に発生する全画面ブラーフラッシュを根絶する。
+                if (recentsSc.isValid) {
+                    animTx.setAlpha(recentsSc, 0f).setVisibility(recentsSc, false)
+                }
+                deferredBlurRestore = blur.removeLayerWithoutNativeRestore(animTx)
+            } else if (recentsSc.isValid) {
                 runCatching { relativeLayer.invoke(animTx, appSc, recentsSc, 1) }
                 // recentsSc 自体の alpha を落とすと子である背景ブラーまで 250ms で消えて四隅に生壁紙が透けるため、
                 // recentsSc は不透明に保ち、背景ブラー以外の UI ビューだけをフェードする。
@@ -749,6 +856,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
                 view.alpha = initialAlpha * frame.recentsAlpha
             }
             animTx.apply()
+            return deferredBlurRestore
         }
 
         // タップ直後の同一フレームで独自ブラーを recentsLeash の奥 (z=-1) に留めたまま
@@ -783,18 +891,34 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
                         if (returnAnimator === animation) {
                             returnAnimator = null
                         }
-                        returningToApp = false
-                        try {
-                            if (!canceled) {
-                                runCatching { applyReturnFrame(1f) }
+                        if (canceled) {
+                            returningToApp = false
+                            try {
+                                restoreReturnFadeTargets()
+                            } finally {
+                                animTx.close()
                             }
+                            return
+                        }
+                        var deferredBlur: RecentsLiveBlur.DeferredNativeRestore? = null
+                        try {
+                            deferredBlur = runCatching {
+                                applyReturnFrame(1f, finalizeForAppReturn = true)
+                            }.getOrNull()
                         } finally {
-                            restoreReturnFadeTargets()
                             animTx.close()
                         }
-                        if (!canceled) {
-                            onFinished.run()
-                        }
+                        val deferredTargets = returnFadeTargets
+                        returnFadeTargets = emptyList()
+                        schedulePendingReturnRestore(
+                            PendingReturnRestore(
+                                fadeTargets = deferredTargets,
+                                nativeBlur = deferredBlur,
+                                scene = currentScene,
+                            ),
+                        )
+                        clearSessionReferencesAfterAppReturn()
+                        onFinished.run()
                     }
                 },
             )
@@ -802,6 +926,53 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         returnAnimator = animator
         animator.start()
         return true
+    }
+
+    private fun stopParentRecentsScroll(startView: View?) {
+        var current = startView?.parent as? View
+        var depth = 0
+        while (current != null && depth++ < 8) {
+            val stopMethod =
+                runCatching { current.javaClass.getMethod("stopScroll") }.getOrNull()
+            if (stopMethod != null) {
+                runCatching { stopMethod.invoke(current) }
+                return
+            }
+            current = current.parent as? View
+        }
+    }
+
+    private fun schedulePendingReturnRestore(pending: PendingReturnRestore) {
+        flushPendingReturnRestore()
+        pendingReturnRestore = pending
+        val task = Runnable { flushPendingReturnRestore() }
+        pendingReturnRestoreTask = task
+        mainHandler.postDelayed(task, DEFERRED_RETURN_RESTORE_TIMEOUT_MS)
+    }
+
+    /**
+     * ライブカード拡大復帰完了後に、ネイティブブラー復元や `scene.invalidate()` を発火させず
+     * セッション参照のみをクリーンアップする。
+     */
+    private fun clearSessionReferencesAfterAppReturn() {
+        blurScheduleGeneration++
+        returningToApp = false
+        lastDrawnValid = false
+        visualSuspended = false
+        val currentRoot = root
+        if (currentRoot != null && currentRoot.getViewTreeObserver().isAlive()) {
+            currentRoot.getViewTreeObserver().removeOnPreDrawListener(preDraw)
+        }
+        scene = null
+        root = null
+        recentsLeash = null
+        appLeash = null
+        source = null
+        viewportToLeash = null
+        sourceSpace = null
+        syncApplier = null
+        logged = false
+        lastFrameKey.reset()
     }
 
     /**
@@ -973,12 +1144,14 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     }
 
     fun uninstall() {
+        flushPendingReturnRestore()
         clear(immediate = true)
         drawHook.unhook()
     }
 
     companion object {
         private const val COMMIT_WAIT_TIMEOUT_MS = 50L
+        private const val DEFERRED_RETURN_RESTORE_TIMEOUT_MS = 450L
         private val RETURN_LINEAR_INTERPOLATOR = LinearInterpolator()
         // One UI Home (HighEndOpenParams / TaskValueCalculator) 標準のタスク起動カーブ。
         private val RETURN_POSITION_INTERPOLATOR = PathInterpolator(0.33f, 0.0f, 0.2f, 1.0f)

@@ -92,6 +92,7 @@ class ConfigProvider : ContentProvider() {
                     LauncherGraphicsTrim.KEY,
                     RecentsThumbnailCachePolicy.KEY,
                     SystemUiIdleGraphicsTrim.KEY,
+                    LauncherTransitionIconBlur.KEY,
                 )
             )
         c.addRow(
@@ -129,6 +130,7 @@ class ConfigProvider : ContentProvider() {
                 if (p.getBoolean(LauncherGraphicsTrim.KEY, false)) 1 else 0,
                 if (p.getBoolean(RecentsThumbnailCachePolicy.KEY, RecentsThumbnailCachePolicy.DEFAULT_ENABLED)) 1 else 0,
                 if (p.getBoolean(SystemUiIdleGraphicsTrim.KEY, SystemUiIdleGraphicsTrim.DEFAULT_ENABLED)) 1 else 0,
+                if (p.getBoolean(LauncherTransitionIconBlur.KEY, LauncherTransitionIconBlur.DEFAULT_ENABLED)) 1 else 0,
             )
         )
         return c

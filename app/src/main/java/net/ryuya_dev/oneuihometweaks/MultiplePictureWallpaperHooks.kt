@@ -17,15 +17,26 @@ import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
 /**
  * `MultiplePictureWallpaper`（`jp.kamesan.android.multiple_picture_wallpaper_2`）の
- * 回転・サイズ変更時に発生する 400〜600ms の黒画面フラッシュを解消する任意ホストフック。
+ * 常時縦向き固定と、回転・サイズ変更時の黒画面・引き伸ばし崩れを解消する任意ホストフック。
  *
  * 難読化されたアプリ内部クラスには一切依存せず、Android フレームワーク標準の
  * `WallpaperService.Engine`・`BaseSurfaceHolder`・`Canvas` / `BaseRecordingCanvas` のみをフックする。
+ *
+ * 主な改善点:
+ * - Samsung 純正 `ImageWallpaper` と同一の `WallpaperService.Engine.semSetFixedOrientation(true, ...)` を
+ *   プレビュー以外の実壁紙エンジンへ適用し、横向きアプリ起動中や横→縦ホーム復帰中でも
+ *   壁紙ウィンドウ自体が横向きへ回転しない（常に縦向き維持）ようにする。
+ * - 非 Samsung 環境や解像度変更等で万一サイズ変化が起きた場合も、キャッシュ壁紙による
+ *   黒画面フォールバックおよびアスペクト比歪み補正で安全に保護する。
  *
  * 安全設計:
  * - アプリ未インストール時: LSPosed スコープ対象が存在しないため本フックは一切ロードされない。
@@ -43,12 +54,18 @@ internal object MultiplePictureWallpaperHooks {
     private val main = Handler(Looper.getMainLooper())
     private val holdersLock = Any()
     private val trackedHolders = IdentityHashMap<SurfaceHolder, HolderState>()
+    private val fixedOrientationEngines =
+        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<WallpaperService.Engine, Boolean>()))
     private val activeFrame = ThreadLocal<ActiveFrame?>()
     private val fallbackPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
 
     @Volatile private var started = false
     @Volatile private var lastFallbackLogMs = 0L
     @Volatile private var lastStretchFixLogMs = 0L
+    @Volatile private var semSetFixedOrientationMethod: Method? = null
+    @Volatile private var fixedOrientationField: Field? = null
+    @Volatile private var holderOuterEngineField: Field? = null
+    @Volatile private var holderOuterFieldResolved = false
 
     private data class CachedWallpaper(
         val bitmap: Bitmap,
@@ -212,6 +229,7 @@ internal object MultiplePictureWallpaperHooks {
             trackedHolders.values.forEach { it.clear() }
             trackedHolders.clear()
         }
+        fixedOrientationEngines.clear()
         activeFrame.remove()
     }
 
@@ -232,6 +250,48 @@ internal object MultiplePictureWallpaperHooks {
         val engineClass = WallpaperService.Engine::class.java
         val holderClass = DexSymbols.findClass(BASE_SURFACE_HOLDER, false, engineClass.classLoader)
 
+        // Samsung 純正 ImageWallpaper が使用する固定縦向き API を解決する（非 Samsung 環境では安全にスキップ）。
+        semSetFixedOrientationMethod = runCatching {
+            engineClass.compatibleDeclaredMethod(
+                "semSetFixedOrientation",
+                Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+            ).apply { isAccessible = true }
+        }.getOrNull()
+        fixedOrientationField = runCatching {
+            engineClass.declaredFields
+                .firstOrNull { it.name == "mIsFixedOrientationRequested" && it.type == Boolean::class.javaPrimitiveType }
+                ?.apply { isAccessible = true }
+        }.getOrNull()
+        HookEntry.log(
+            "MPW_FIXED_ORIENTATION_API method=${semSetFixedOrientationMethod != null} " +
+                "field=${fixedOrientationField != null}",
+        )
+
+        // エンジン生成・サーフェス作成・可視化・サイズ変更の各契機で固定縦向きを保証する。
+        ModernHook.findAndHookMethod(
+            engineClass,
+            "onCreate",
+            SurfaceHolder::class.java,
+            object : ModernHook.Callback() {
+                override fun afterHookedMethod(param: ModernHook.Param) {
+                    val engine = param.thisObject as? WallpaperService.Engine ?: return
+                    ensureFixedPortraitOrientation(engine, allowSurfaceUpdate = false)
+                }
+            },
+        )
+        ModernHook.findAndHookMethod(
+            engineClass,
+            "onVisibilityChanged",
+            Boolean::class.javaPrimitiveType,
+            object : ModernHook.Callback() {
+                override fun beforeHookedMethod(param: ModernHook.Param) {
+                    val engine = param.thisObject as? WallpaperService.Engine ?: return
+                    ensureFixedPortraitOrientation(engine, allowSurfaceUpdate = true)
+                }
+            },
+        )
+
         // WallpaperService.Engine のライフサイクルをフックし、壁紙用 SurfaceHolder のみを追跡する。
         ModernHook.findAndHookMethod(
             engineClass,
@@ -239,6 +299,10 @@ internal object MultiplePictureWallpaperHooks {
             SurfaceHolder::class.java,
             object : ModernHook.Callback() {
                 override fun beforeHookedMethod(param: ModernHook.Param) {
+                    val engine = param.thisObject as? WallpaperService.Engine
+                    if (engine != null) {
+                        ensureFixedPortraitOrientation(engine, allowSurfaceUpdate = true)
+                    }
                     val holder = param.args[0] as? SurfaceHolder ?: return
                     getOrCreateState(holder)
                 }
@@ -253,6 +317,10 @@ internal object MultiplePictureWallpaperHooks {
             Int::class.javaPrimitiveType,
             object : ModernHook.Callback() {
                 override fun beforeHookedMethod(param: ModernHook.Param) {
+                    val engine = param.thisObject as? WallpaperService.Engine
+                    if (engine != null) {
+                        ensureFixedPortraitOrientation(engine, allowSurfaceUpdate = true)
+                    }
                     val holder = param.args[0] as? SurfaceHolder ?: return
                     val width = param.args[2] as? Int ?: return
                     val height = param.args[3] as? Int ?: return
@@ -287,6 +355,12 @@ internal object MultiplePictureWallpaperHooks {
                     getOrCreateState(holder)
                 } else {
                     return
+                }
+                // ホットリロード直後の既存エンジンにも非同期で固定縦向きを反映する（サーフェスロック中は呼ばない）。
+                extractOuterEngine(holder)?.let { engine ->
+                    if (!fixedOrientationEngines.contains(engine)) {
+                        main.post { ensureFixedPortraitOrientation(engine, allowSurfaceUpdate = true) }
+                    }
                 }
                 val width = canvas.width
                 val height = canvas.height
@@ -689,6 +763,55 @@ internal object MultiplePictureWallpaperHooks {
         }
         source.copy(targetConfig, false)
     }.getOrNull()
+
+    /**
+     * プレビュー以外の実壁紙エンジンに Samsung フレームワークの固定縦向きフラグ
+     * （`mIsFixedOrientationRequested = true` → `LayoutParams.semAddExtensionFlags(8)`）を適用する。
+     *
+     * 1エンジンあたり1回のみ適用するため、`updateSurface` 経由の再入・無限ループは発生しない。
+     */
+    private fun ensureFixedPortraitOrientation(
+        engine: WallpaperService.Engine,
+        allowSurfaceUpdate: Boolean,
+    ) {
+        if (engine.isPreview) return
+        val method = semSetFixedOrientationMethod
+        val field = fixedOrientationField
+        if (method == null && field == null) return
+        val alreadySet = runCatching { field?.getBoolean(engine) == true }.getOrDefault(false)
+        if (alreadySet) {
+            fixedOrientationEngines.add(engine)
+            return
+        }
+        if (!fixedOrientationEngines.add(engine)) return
+        // semSetFixedOrientation 自身が内部で mCreated を確認するため、allowSurfaceUpdate をそのまま渡せる。
+        runCatching {
+            if (method != null) {
+                method.invoke(engine, true, allowSurfaceUpdate)
+            } else {
+                field?.setBoolean(engine, true)
+            }
+            HookEntry.log("MPW_FIXED_ORIENTATION_APPLIED update=$allowSurfaceUpdate")
+        }.onFailure { error ->
+            fixedOrientationEngines.remove(engine)
+            HookEntry.log(
+                "MPW_FIXED_ORIENTATION_WARN ${error.javaClass.simpleName}: ${error.message}",
+            )
+        }
+    }
+
+    private fun extractOuterEngine(holder: SurfaceHolder): WallpaperService.Engine? {
+        if (!isWallpaperEngineHolder(holder)) return null
+        if (!holderOuterFieldResolved) {
+            holderOuterFieldResolved = true
+            holderOuterEngineField = runCatching {
+                holder.javaClass.declaredFields.firstOrNull { field ->
+                    WallpaperService.Engine::class.java.isAssignableFrom(field.type)
+                }?.apply { isAccessible = true }
+            }.getOrNull()
+        }
+        return runCatching { holderOuterEngineField?.get(holder) as? WallpaperService.Engine }.getOrNull()
+    }
 
     private fun isWallpaperEngineHolder(holder: SurfaceHolder): Boolean =
         holder.javaClass.name.startsWith("android.service.wallpaper.WallpaperService\$Engine")

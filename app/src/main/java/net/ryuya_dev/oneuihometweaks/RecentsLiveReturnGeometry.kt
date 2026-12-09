@@ -18,6 +18,8 @@ internal data class RecentsLiveReturnStart(
     val cornerRadius: Float,
     val sourceWidth: Int,
     val sourceHeight: Int,
+    val skewX: Float = 0f,
+    val skewY: Float = 0f,
 )
 
 /**
@@ -34,7 +36,13 @@ internal data class RecentsLiveReturnFrame(
     val cropBottom: Int,
     val cornerRadius: Float,
     val recentsAlpha: Float,
-)
+    val skewX: Float = 0f,
+    val skewY: Float = 0f,
+) {
+    /** スキュー成分を含む変換かどうか（`setMatrix` 適用判定に使用）。 */
+    val hasSkew: Boolean
+        get() = abs(skewX) > 1e-5f || abs(skewY) > 1e-5f
+}
 
 /**
  * ライブ表示中のタスクカードをタップした際、アプリを一度停止・再起動することなく
@@ -53,14 +61,17 @@ internal object RecentsLiveReturnGeometry {
     /** `TaskLaunchAnimationDelegate` の `clampToProgress(LINEAR, 0.2f, 1.0f)` 下限進捗。 */
     const val RECENTS_ALPHA_START_BOUND: Float = 0.2f
 
-    /** 回転・スキュー無しとみなす行列スキュー成分の許容誤差。 */
-    private const val MAX_SKEW_EPSILON = 1e-3f
+    /** Home Up の軽微な傾き（シア）を許容しつつ 90°/180° 回転や極端な歪みを除外するスキュー上限。 */
+    private const val MAX_ALLOWED_SKEW = 0.15f
 
     /** 最小許容スケール（極端な潰れや異常値を除外）。 */
     private const val MIN_VALID_SCALE = 0.05f
 
     /**
-     * 現在のリーシュ行列とソース領域から、回転を伴わない安全な拡大復帰アニメーションが実行可能か判定する。
+     * 現在のリーシュ行列とソース領域から、安全な拡大復帰アニメーションが実行可能か判定する。
+     *
+     * Home Up の傾きスタイル等に伴う微少シア（`|skew| <= 0.15` かつ正の行列式）も許容し、
+     * 90°/180° 反転や潰れた異常行列のみ除外する。
      */
     fun canAnimateReturn(
         leashMatrixValues: FloatArray,
@@ -77,7 +88,9 @@ internal object RecentsLiveReturnGeometry {
         val skewY = leashMatrixValues[3]
         val scaleY = leashMatrixValues[4]
         if (scaleX < MIN_VALID_SCALE || scaleY < MIN_VALID_SCALE) return false
-        if (abs(skewX) > MAX_SKEW_EPSILON || abs(skewY) > MAX_SKEW_EPSILON) return false
+        if (abs(skewX) > MAX_ALLOWED_SKEW || abs(skewY) > MAX_ALLOWED_SKEW) return false
+        val det = scaleX * scaleY - skewX * skewY
+        if (!det.isFinite() || det <= MIN_VALID_SCALE * MIN_VALID_SCALE) return false
         return true
     }
 
@@ -156,6 +169,8 @@ internal object RecentsLiveReturnGeometry {
             cropBottom = bottom,
             cornerRadius = (start.cornerRadius * (1f - corner)).coerceAtLeast(0f),
             recentsAlpha = alpha,
+            skewX = start.skewX * invPos,
+            skewY = start.skewY * invPos,
         )
     }
 }
