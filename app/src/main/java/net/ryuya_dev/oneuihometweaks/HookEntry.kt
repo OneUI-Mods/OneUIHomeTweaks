@@ -799,6 +799,7 @@ class HookEntry : XposedModule() {
                 LauncherWidgetBitmapPreupload.install(app)
             }
             LauncherTransitionIconBlur.install(app, p.classLoader)
+            LauncherLaunchMergeHooks.install(app, p.classLoader)
             unlockMotion.install(p.classLoader, app.applicationInfo.sourceDir)
             recentsThumbnailCache.install(p.classLoader, app.applicationInfo.sourceDir)
             if (Build.VERSION.SDK_INT == 37) {
