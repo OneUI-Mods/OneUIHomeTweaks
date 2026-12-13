@@ -19,325 +19,304 @@
       android:layout_height="128dp"
       android:layout_marginBottom="12dp" />
 
-    <!-- Scope -->
     <com.google.android.material.card.MaterialCardView
       android:id="@+id/home_scope_card"
       style="@style/TweaksScopeCard">
       <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingStart="20dp"
-        android:paddingEnd="16dp"
-        android:paddingTop="2dp"
-        android:paddingBottom="2dp">
+        style="@style/TweaksCardBody"
+        android:paddingTop="0dp"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="12dp">
         <com.google.android.material.materialswitch.MaterialSwitch
           android:id="@+id/home_enabled"
           style="@style/TweaksSwitch"
           android:text="@string/scope_home"
+          android:saveEnabled="false"
+          android:textColor="?attr/colorOnSecondaryContainer" />
+        <TextView
+          style="@style/TweaksSummary"
+          android:text="@string/home_scope_note"
           android:textColor="?attr/colorOnSecondaryContainer" />
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
-    <!-- Labels -->
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
-      <LinearLayout
-        style="@style/TweaksCardBody"
-        android:paddingTop="18dp"
-        android:paddingEnd="20dp"
-        android:paddingBottom="8dp">
-        <com.google.android.material.textfield.TextInputLayout
-          style="@style/TweaksDropdown"
-          android:layout_marginBottom="10dp"
-          android:hint="@string/home_labels">
-          <com.google.android.material.textfield.MaterialAutoCompleteTextView
-            android:id="@+id/label_mode"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="56dp"
-            android:inputType="none"
-            android:singleLine="false"
-            android:maxLines="2"
-            android:textAppearance="@style/TextAppearance.Material3.BodyLarge" />
-        </com.google.android.material.textfield.TextInputLayout>
-        <com.google.android.material.textfield.TextInputLayout
-          style="@style/TweaksDropdown"
-          android:hint="@string/drawer_labels">
-          <com.google.android.material.textfield.MaterialAutoCompleteTextView
-            android:id="@+id/drawer_mode"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="56dp"
-            android:inputType="none"
-            android:singleLine="false"
-            android:maxLines="2"
-            android:textAppearance="@style/TextAppearance.Material3.BodyLarge" />
-        </com.google.android.material.textfield.TextInputLayout>
-        <com.google.android.material.button.MaterialButton
-          android:id="@+id/local_note_button"
-          style="@style/TweaksDetailsButton"
-          android:layout_marginTop="4dp"
-          android:text="@string/status_details" />
-      </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-
-    <!-- Folder return -->
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
-      <LinearLayout style="@style/TweaksCardBody">
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/folder_return"
-          style="@style/TweaksSwitch"
-          android:text="@string/folder_return" />
-        <TextView
-          style="@style/TweaksNote"
-          android:text="@string/folder_return_note" />
-      </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-
-    <!-- Skip home return icon/widget blur -->
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
-      <LinearLayout style="@style/TweaksCardBody">
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/home_skip_icon_blur"
-          style="@style/TweaksSwitch"
-          android:saveEnabled="false"
-          android:text="@string/home_skip_icon_blur" />
-        <TextView
-          style="@style/TweaksNote"
-          android:text="@string/home_skip_icon_blur_note" />
-      </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-
-    <!-- Graphics trim -->
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
-      <LinearLayout style="@style/TweaksCardBody">
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/home_graphics_trim"
-          style="@style/TweaksSwitch"
-          android:saveEnabled="false"
-          android:text="@string/home_graphics_trim" />
-        <TextView
-          style="@style/TweaksNote"
-          android:text="@string/home_graphics_trim_note" />
-      </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-
-    <!-- Recents thumbnail cache diet -->
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
-      <LinearLayout style="@style/TweaksCardBody">
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/recents_thumbnail_cache_diet"
-          style="@style/TweaksSwitch"
-          android:saveEnabled="false"
-          android:text="@string/recents_thumbnail_cache_diet" />
-        <TextView
-          style="@style/TweaksNote"
-          android:text="@string/recents_thumbnail_cache_diet_note" />
-      </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-
-    <!-- Memory retention -->
-    <com.google.android.material.card.MaterialCardView
-      android:id="@+id/home_retention_card"
-      style="@style/TweaksCard"
-      android:visibility="gone">
-      <LinearLayout style="@style/TweaksCardBody">
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/home_retention"
-          style="@style/TweaksSwitch"
-          android:saveEnabled="false"
-          android:text="@string/home_retention" />
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/recents_retention"
-          style="@style/TweaksSwitch"
-          android:text="@string/recents_retention" />
-        <TextView
-          style="@style/TweaksNote"
-          android:text="@string/home_retention_note" />
-        <com.google.android.material.divider.MaterialDivider
-          style="@style/TweaksDivider"
-          android:layout_marginTop="14dp"
-          android:layout_marginBottom="14dp" />
-        <TextView
-          android:id="@+id/snapshot_keep_label"
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:labelFor="@id/snapshot_keep"
-          android:textAppearance="@style/TextAppearance.Material3.TitleMedium"
-          android:textColor="?attr/colorOnSurface" />
-        <com.google.android.material.slider.Slider
-          android:id="@+id/snapshot_keep"
-          style="@style/TweaksSlider"
-          android:layout_marginTop="2dp"
-          android:valueFrom="2"
-          android:valueTo="20"
-          android:stepSize="1" />
-        <TextView
-          style="@style/TweaksNote"
-          android:text="@string/snapshot_keep_note" />
-        <TextView
-          android:id="@+id/home_retention_status"
-          android:visibility="gone"
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:layout_marginTop="12dp"
-          android:accessibilityLiveRegion="polite"
-          android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
-          android:textColor="?attr/colorPrimary" />
-      </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-
-    <!-- Unlock motion -->
-    <com.google.android.material.card.MaterialCardView
-      android:id="@+id/home_unlock_motion_card"
-      style="@style/TweaksCard"
-      android:visibility="gone">
-      <LinearLayout style="@style/TweaksCardBody">
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/home_unlock_motion"
-          style="@style/TweaksSwitch"
-          android:text="@string/home_unlock_motion" />
-        <TextView
-          android:id="@+id/home_unlock_motion_note"
-          style="@style/TweaksNote"
-          android:text="@string/home_unlock_motion_note" />
-      </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-
-    <!-- Icon overlap -->
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
-      <LinearLayout style="@style/TweaksCardBody">
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/icon_overlap_fix"
-          style="@style/TweaksSwitch"
-          android:text="@string/icon_overlap_fix" />
-        <TextView
-          style="@style/TweaksNote"
-          android:text="@string/icon_overlap_fix_note" />
-      </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-
-    <!-- DIY Home grid -->
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
-      <LinearLayout style="@style/TweaksCardBody">
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/diy_icon_grid"
-          style="@style/TweaksSwitch"
-          android:text="@string/diy_icon_grid" />
-        <com.google.android.material.divider.MaterialDivider
-          style="@style/TweaksDivider"
-          android:layout_marginTop="2dp"
-          android:layout_marginBottom="2dp" />
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/diy_avoid_widgets"
-          style="@style/TweaksSwitch"
-          android:text="@string/diy_avoid_widgets" />
-        <TextView
-          style="@style/TweaksNote"
-          android:text="@string/diy_avoid_widgets_note" />
-        <com.google.android.material.button.MaterialButton
-          android:id="@+id/diy_note_button"
-          style="@style/TweaksDetailsButton"
-          android:layout_marginTop="2dp"
-          android:text="@string/status_details" />
-        <com.google.android.material.button.MaterialButton
-          android:id="@+id/layout_diagnostics"
-          style="@style/TweaksActionOutlined"
-          android:layout_marginTop="4dp"
-          android:text="@string/layout_diagnostics" />
-        <com.google.android.material.button.MaterialButton
-          android:id="@+id/save_grid_positions"
-          style="@style/TweaksActionTonal"
-          android:layout_marginTop="8dp"
-          android:text="@string/save_grid_positions"
-          app:icon="@drawable/ic_save" />
-        <TextView
-          style="@style/TweaksNote"
-          android:layout_marginTop="8dp"
-          android:text="@string/grid_save_note" />
-      </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-
-    <!-- Recents -->
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
-      <LinearLayout
-        style="@style/TweaksCardBody"
-        android:paddingBottom="8dp">
-        <LinearLayout
-          android:id="@+id/recents_live_section"
-          android:layout_width="match_parent"
-          android:layout_height="wrap_content"
-          android:orientation="vertical">
-          <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/recents_live_tile"
-            style="@style/TweaksSwitch"
-            android:text="@string/recents_live_tile" />
-          <com.google.android.material.button.MaterialButton
-            android:id="@+id/recents_live_info"
-            style="@style/TweaksDetailsButton"
-            android:text="@string/status_details" />
+    <LinearLayout
+      android:id="@+id/home_settings_container"
+      style="@style/TweaksColumn">
+      <com.google.android.material.card.MaterialCardView
+        android:id="@+id/home_labels_card"
+        style="@style/TweaksCard">
+        <LinearLayout style="@style/TweaksCardBody">
+          <TextView
+            style="@style/TweaksCategory"
+            android:text="@string/labels_wallpaper" />
           <com.google.android.material.textfield.TextInputLayout
             style="@style/TweaksDropdown"
-            android:layout_marginTop="6dp"
-            android:layout_marginEnd="4dp"
-            android:hint="@string/recents_focus_mode">
+            android:saveEnabled="false"
+            android:layout_marginBottom="10dp"
+            android:hint="@string/home_labels">
             <com.google.android.material.textfield.MaterialAutoCompleteTextView
-              android:id="@+id/recents_focus_mode"
+              android:id="@+id/label_mode"
+              android:saveEnabled="false"
               android:layout_width="match_parent"
               android:layout_height="wrap_content"
               android:minHeight="56dp"
               android:inputType="none"
+              android:singleLine="false"
+              android:maxLines="2"
               android:textAppearance="@style/TextAppearance.Material3.BodyLarge" />
           </com.google.android.material.textfield.TextInputLayout>
+          <com.google.android.material.textfield.TextInputLayout
+            style="@style/TweaksDropdown"
+            android:saveEnabled="false"
+            android:hint="@string/drawer_labels">
+            <com.google.android.material.textfield.MaterialAutoCompleteTextView
+              android:id="@+id/drawer_mode"
+              android:saveEnabled="false"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:minHeight="56dp"
+              android:inputType="none"
+              android:singleLine="false"
+              android:maxLines="2"
+              android:textAppearance="@style/TextAppearance.Material3.BodyLarge" />
+          </com.google.android.material.textfield.TextInputLayout>
+          <com.google.android.material.button.MaterialButton
+            android:id="@+id/local_note_button"
+            style="@style/TweaksDetailsButton"
+            android:layout_marginTop="4dp"
+            android:text="@string/status_details" />
+          <com.google.android.material.divider.MaterialDivider style="@style/TweaksDivider" />
+          <include layout="@layout/home_wallpaper_pages" />
+        </LinearLayout>
+      </com.google.android.material.card.MaterialCardView>
+
+      <com.google.android.material.card.MaterialCardView
+        android:id="@+id/home_motion_card"
+        style="@style/TweaksCard">
+        <LinearLayout
+          style="@style/TweaksCardBody"
+          android:paddingBottom="6dp">
+          <TextView
+            style="@style/TweaksCategory"
+            android:text="@string/motion_behavior" />
+          <com.google.android.material.chip.ChipGroup
+            android:id="@+id/home_motion_chips"
+            style="@style/TweaksChips">
+            <com.google.android.material.chip.Chip
+              android:id="@+id/folder_return"
+              style="@style/TweaksFilterChip"
+              android:text="@string/folder_return"
+              android:saveEnabled="false" />
+            <com.google.android.material.chip.Chip
+              android:id="@+id/home_skip_icon_blur"
+              style="@style/TweaksFilterChip"
+              android:text="@string/home_skip_icon_blur"
+              android:saveEnabled="false" />
+            <com.google.android.material.chip.Chip
+              android:id="@+id/icon_overlap_fix"
+              style="@style/TweaksFilterChip"
+              android:text="@string/icon_overlap_fix"
+              android:saveEnabled="false" />
+            <com.google.android.material.chip.Chip
+              android:id="@+id/home_unlock_motion"
+              style="@style/TweaksFilterChip"
+              android:text="@string/home_unlock_motion"
+              android:saveEnabled="false" />
+          </com.google.android.material.chip.ChipGroup>
+          <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+            <TextView
+              android:id="@+id/home_motion_summary"
+              style="@style/TweaksSummary"
+              android:layout_width="0dp"
+              android:layout_weight="1"
+              android:accessibilityLiveRegion="polite" />
+            <com.google.android.material.button.MaterialButton
+              android:id="@+id/home_motion_info"
+              style="@style/TweaksDetailsButton"
+              android:text="@string/status_details"
+              android:layout_marginStart="4dp" />
+          </LinearLayout>
+        </LinearLayout>
+      </com.google.android.material.card.MaterialCardView>
+
+      <com.google.android.material.card.MaterialCardView
+        android:id="@+id/home_recents_card"
+        style="@style/TweaksCard">
+        <LinearLayout style="@style/TweaksCardBody">
+          <TextView
+            style="@style/TweaksCategory"
+            android:text="@string/recent_apps" />
+          <TextView
+            style="@style/TweaksSection"
+            android:text="@string/recents_hide_title" />
+          <com.google.android.material.chip.ChipGroup style="@style/TweaksChips">
+            <com.google.android.material.chip.Chip
+              android:id="@+id/hide_circle_search"
+              style="@style/TweaksFilterChip"
+              android:text="@string/hide_circle_search"
+              android:saveEnabled="false" />
+            <com.google.android.material.chip.Chip
+              android:id="@+id/recents_hide_bar"
+              style="@style/TweaksFilterChip"
+              android:text="@string/hide_bar_chip"
+              android:saveEnabled="false" />
+          </com.google.android.material.chip.ChipGroup>
           <TextView
             style="@style/TweaksNote"
-            android:layout_marginTop="10dp"
-            android:text="@string/recents_focus_note" />
+            android:text="@string/hide_circle_search_note" />
           <com.google.android.material.button.MaterialButton
-            android:id="@+id/focus_activate"
-            style="@style/TweaksActionTonal"
-            android:layout_marginTop="12dp"
-            android:layout_marginEnd="4dp"
-            android:text="@string/focus_activate" />
-          <com.google.android.material.divider.MaterialDivider
-            style="@style/TweaksDivider"
-            android:layout_marginTop="16dp" />
+            android:id="@+id/recents_bar_info"
+            style="@style/TweaksDetailsButton"
+            android:text="@string/status_details" />
+          <com.google.android.material.divider.MaterialDivider style="@style/TweaksDivider" />
+          <LinearLayout
+            android:id="@+id/recents_live_section"
+            style="@style/TweaksColumn">
+            <com.google.android.material.materialswitch.MaterialSwitch
+              android:id="@+id/recents_live_tile"
+              style="@style/TweaksSwitch"
+              android:text="@string/recents_live_tile"
+              android:saveEnabled="false" />
+            <com.google.android.material.button.MaterialButton
+              android:id="@+id/recents_live_info"
+              style="@style/TweaksDetailsButton"
+              android:text="@string/status_details" />
+            <LinearLayout
+              android:id="@+id/recents_focus_container"
+              style="@style/TweaksNestedOptions">
+              <TextView
+                style="@style/TweaksSection"
+                android:text="@string/recents_focus_mode" />
+              <com.google.android.material.button.MaterialButtonToggleGroup
+                android:id="@+id/recents_focus_group"
+                style="@style/TweaksSegmentedGroup"
+                android:saveEnabled="false">
+                <com.google.android.material.button.MaterialButton
+                  android:id="@+id/recents_focus_native"
+                  style="@style/TweaksSegmentedButton"
+                  android:text="@string/focus_native"
+                  android:saveEnabled="false" />
+                <com.google.android.material.button.MaterialButton
+                  android:id="@+id/recents_focus_notify"
+                  style="@style/TweaksSegmentedButton"
+                  android:text="@string/focus_notify"
+                  android:saveEnabled="false" />
+                <com.google.android.material.button.MaterialButton
+                  android:id="@+id/recents_focus_preserve"
+                  style="@style/TweaksSegmentedButton"
+                  android:text="@string/focus_preserve"
+                  android:saveEnabled="false" />
+              </com.google.android.material.button.MaterialButtonToggleGroup>
+              <TextView
+                style="@style/TweaksNote"
+                android:text="@string/recents_focus_note"
+                android:layout_marginTop="8dp" />
+              <com.google.android.material.button.MaterialButton
+                android:id="@+id/focus_activate"
+                style="@style/TweaksActionTonal"
+                android:text="@string/focus_activate"
+                android:layout_marginTop="8dp"
+                android:visibility="gone" />
+            </LinearLayout>
+          </LinearLayout>
         </LinearLayout>
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/hide_circle_search"
-          style="@style/TweaksSwitch"
-          android:text="@string/hide_circle_search" />
-        <TextView
-          style="@style/TweaksNote"
-          android:text="@string/hide_circle_search_note" />
-        <com.google.android.material.divider.MaterialDivider style="@style/TweaksDivider" />
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/recents_hide_bar"
-          style="@style/TweaksSwitch"
-          android:text="@string/recents_hide_bar" />
-        <com.google.android.material.button.MaterialButton
-          android:id="@+id/recents_bar_info"
-          style="@style/TweaksDetailsButton"
-          android:text="@string/status_details" />
-      </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
+      </com.google.android.material.card.MaterialCardView>
 
-    <!-- Wallpaper page notifications -->
-    <com.google.android.material.card.MaterialCardView
-      android:id="@+id/wallpaper_pages_card"
-      style="@style/TweaksCard">
-      <LinearLayout style="@style/TweaksCardBody">
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/pages"
-          style="@style/TweaksSwitch"
-          android:text="@string/page_notifications" />
-        <TextView
-          style="@style/TweaksNote"
-          android:text="@string/page_note" />
-      </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-    <TextView
-      style="@style/TweaksFootnote"
-      android:text="@string/normal_no_restart" />
+      <com.google.android.material.card.MaterialCardView
+        android:id="@+id/home_diy_card"
+        style="@style/TweaksCard">
+        <LinearLayout style="@style/TweaksCardBody">
+          <TextView
+            style="@style/TweaksCategory"
+            android:text="@string/diy_title" />
+          <com.google.android.material.chip.ChipGroup style="@style/TweaksChips">
+            <com.google.android.material.chip.Chip
+              android:id="@+id/diy_icon_grid"
+              style="@style/TweaksFilterChip"
+              android:text="@string/grid_chip"
+              android:saveEnabled="false" />
+            <com.google.android.material.chip.Chip
+              android:id="@+id/diy_avoid_widgets"
+              style="@style/TweaksFilterChip"
+              android:text="@string/diy_avoid_widgets"
+              android:saveEnabled="false" />
+          </com.google.android.material.chip.ChipGroup>
+          <TextView
+            style="@style/TweaksNote"
+            android:text="@string/diy_avoid_widgets_note" />
+          <com.google.android.material.button.MaterialButton
+            android:id="@+id/diy_note_button"
+            style="@style/TweaksDetailsButton"
+            android:text="@string/status_details" />
+          <com.google.android.material.button.MaterialButton
+            android:id="@+id/save_grid_positions"
+            style="@style/TweaksActionTonal"
+            android:text="@string/save_grid_positions"
+            app:icon="@drawable/ic_save" />
+          <com.google.android.material.button.MaterialButton
+            android:id="@+id/layout_diagnostics"
+            style="@style/TweaksActionOutlined"
+            android:text="@string/layout_diagnostics"
+            android:layout_marginTop="8dp" />
+          <TextView
+            style="@style/TweaksNote"
+            android:text="@string/grid_save_note"
+            android:layout_marginTop="8dp" />
+        </LinearLayout>
+      </com.google.android.material.card.MaterialCardView>
+
+      <com.google.android.material.card.MaterialCardView
+        android:id="@+id/home_memory_card"
+        style="@style/TweaksCard">
+        <LinearLayout style="@style/TweaksColumn">
+          <LinearLayout
+            android:id="@+id/home_memory_toggle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingHorizontal="18dp"
+            android:paddingVertical="14dp"
+            android:saveEnabled="false">
+            <LinearLayout
+              style="@style/TweaksColumn"
+              android:layout_width="0dp"
+              android:layout_weight="1">
+              <TextView
+                style="@style/TweaksCategory"
+                android:text="@string/memory_cache"
+                android:layout_marginTop="0dp"
+                android:layout_marginBottom="4dp" />
+              <TextView
+                android:id="@+id/home_memory_summary"
+                style="@style/TweaksSummary" />
+            </LinearLayout>
+            <TextView
+              android:id="@+id/home_memory_arrow"
+              style="@style/TweaksValue"
+              android:importantForAccessibility="no" />
+          </LinearLayout>
+          <ViewStub
+            android:id="@+id/home_memory_stub"
+            android:inflatedId="@id/home_memory_content"
+            android:layout="@layout/home_memory_content"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+        </LinearLayout>
+      </com.google.android.material.card.MaterialCardView>
+
+      <TextView
+        style="@style/TweaksFootnote"
+        android:text="@string/normal_no_restart" />
+    </LinearLayout>
   </LinearLayout>
 </androidx.core.widget.NestedScrollView>

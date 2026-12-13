@@ -13,31 +13,54 @@
       android:text="@string/tab_settings"
       android:accessibilityHeading="true" />
 
-    <!-- App appearance -->
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
-      <LinearLayout style="@style/TweaksListBody">
-        <com.google.android.material.button.MaterialButton
-          android:id="@+id/app_theme"
-          style="@style/TweaksRowButton"
-          android:text="@string/app_theme"
-          app:icon="@drawable/ic_display" />
-        <com.google.android.material.divider.MaterialDivider style="@style/TweaksListDivider" />
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/dynamic_ui"
-          style="@style/TweaksSwitch"
-          android:layout_marginStart="14dp"
-          android:layout_marginEnd="10dp"
-          android:text="@string/dynamic_ui" />
-      </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-
-    <!-- Restart / reload -->
     <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
       <LinearLayout
         style="@style/TweaksCardBody"
-        android:paddingTop="16dp"
-        android:paddingEnd="20dp"
+        android:paddingBottom="6dp">
+        <TextView
+          style="@style/TweaksCategory"
+          android:text="@string/app_appearance" />
+        <TextView
+          style="@style/TweaksSection"
+          android:text="@string/app_theme" />
+        <com.google.android.material.button.MaterialButtonToggleGroup
+          android:id="@+id/app_theme_group"
+          style="@style/TweaksSegmentedGroup"
+          android:saveEnabled="false">
+          <com.google.android.material.button.MaterialButton
+            android:id="@+id/app_theme_system"
+            style="@style/TweaksSegmentedButton"
+            android:text="@string/volume_system"
+            android:saveEnabled="false" />
+          <com.google.android.material.button.MaterialButton
+            android:id="@+id/app_theme_light"
+            style="@style/TweaksSegmentedButton"
+            android:text="@string/volume_light"
+            android:saveEnabled="false" />
+          <com.google.android.material.button.MaterialButton
+            android:id="@+id/app_theme_dark"
+            style="@style/TweaksSegmentedButton"
+            android:text="@string/volume_dark"
+            android:saveEnabled="false" />
+        </com.google.android.material.button.MaterialButtonToggleGroup>
+        <com.google.android.material.divider.MaterialDivider style="@style/TweaksDivider" />
+        <com.google.android.material.materialswitch.MaterialSwitch
+          android:id="@+id/dynamic_ui"
+          style="@style/TweaksSwitch"
+          android:text="@string/dynamic_ui"
+          android:saveEnabled="false" />
+      </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+
+    <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
+      <LinearLayout
+        style="@style/TweaksCardBody"
+        android:paddingTop="6dp"
+        android:paddingHorizontal="20dp"
         android:paddingBottom="18dp">
+        <TextView
+          style="@style/TweaksCategory"
+          android:text="@string/restart_title" />
         <com.google.android.material.button.MaterialButton
           android:id="@+id/restart_home"
           style="@style/TweaksActionTonal"
@@ -56,11 +79,14 @@
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
-    <!-- Crash protection -->
     <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
       <LinearLayout
         style="@style/TweaksListBody"
         android:paddingBottom="16dp">
+        <TextView
+          style="@style/TweaksCategory"
+          android:text="@string/guard_title"
+          android:layout_marginStart="14dp" />
         <com.google.android.material.button.MaterialButton
           android:id="@+id/clear_guard"
           style="@style/TweaksRowButton"
@@ -74,9 +100,12 @@
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
-    <!-- About -->
     <com.google.android.material.card.MaterialCardView style="@style/TweaksCard">
       <LinearLayout style="@style/TweaksListBody">
+        <TextView
+          style="@style/TweaksCategory"
+          android:text="@string/language_about"
+          android:layout_marginStart="14dp" />
         <com.google.android.material.button.MaterialButton
           android:id="@+id/language"
           style="@style/TweaksRowButton"

@@ -15,18 +15,28 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewStub
 import android.widget.ArrayAdapter
+import android.widget.CompoundButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.content.edit
 import androidx.core.os.LocaleListCompat
+import androidx.core.text.bold
+import androidx.core.text.buildSpannedString
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.children
 import androidx.core.view.doOnLayout
+import androidx.core.view.isVisible
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
@@ -37,6 +47,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.jvm.JvmStatic
+import com.google.android.material.R as MaterialR
 
 class MainActivity : AppCompatActivity() {
     private enum class Tab(val item: Int, val stub: Int) {
@@ -60,6 +71,14 @@ class MainActivity : AppCompatActivity() {
     private var scrollPositions = IntArray(Tab.entries.size)
     private var currentTab: Tab? = null
     private var resumed = false
+    private var memoryExpanded = false
+    private val launcherOnly = HomeUnlockMotion.usesLauncherOnly()
+    private val summary by lazy(LazyThreadSafetyMode.NONE) {
+        HomeTweaksUiSummary(
+            resources.configuration.locales[0], getString(R.string.motion_stock), getString(R.string.motion_count),
+            getString(R.string.cache_count), getString(R.string.cache_snapshots),
+        )
+    }
 
     private var homeStatus: TextView? = null
     private var activateFocus: View? = null
@@ -115,11 +134,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         prefs = getSharedPreferences(ConfigProvider.PREFS, Context.MODE_PRIVATE)
-        if (prefs.contains("recents_portrait")) prefs.edit().remove("recents_portrait").apply()
+        if (prefs.contains("recents_portrait")) prefs.edit { remove("recents_portrait") }
         scrollPositions = state?.getIntArray(SCROLL_POSITIONS)?.takeIf { it.size == pages.size } ?: scrollPositions
         gridSave = GridSaveUi(this, root)
-        val olderHome = HomeUnlockMotion.usesLauncherOnly()
-        bindSwitch(root, R.id.master, "enabled", updateFocus = !olderHome)
+        memoryExpanded = state?.getBoolean(MEMORY_EXPANDED) ?: false
+        bindToggle(root, R.id.master, "enabled", updateFocus = !launcherOnly) {
+            renderMaster(prefs.getBoolean("enabled", true))
+            refreshControls()
+        }
+        if (launcherOnly) {
+            requireViewById<ViewStub>(Tab.HOME.stub).layoutResource = R.layout.main_page_home_legacy
+        }
 
         val navigation = requireViewById<BottomNavigationView>(R.id.navigation)
         navigation.setOnItemSelectedListener { item ->
@@ -127,10 +152,10 @@ class MainActivity : AppCompatActivity() {
             showPage(tab)
             true
         }
-        val saved = Tab.entries[prefs.getInt("selected_tab", 0).coerceIn(Tab.entries.indices)]
-        val selected = saved
+        val selected = Tab.entries[prefs.getInt("selected_tab", 0).coerceIn(Tab.entries.indices)]
         navigation.selectedItemId = selected.item
         if (currentTab == null) showPage(selected)
+        renderMaster(prefs.getBoolean("enabled", true))
         contentResolver.registerContentObserver(ConfigProvider.STATUS_URI!!, false, reports)
     }
 
@@ -150,80 +175,77 @@ class MainActivity : AppCompatActivity() {
             if (scroll != 0) page.doOnLayout { page.scrollTo(0, scroll) }
         }
         view.visibility = View.VISIBLE
-        if (prefs.getInt("selected_tab", 0) != tab.ordinal) prefs.edit().putInt("selected_tab", tab.ordinal).apply()
+        if (tab == Tab.HOME || tab == Tab.APPEARANCE) refreshControls()
+        if (prefs.getInt("selected_tab", 0) != tab.ordinal) prefs.edit { putInt("selected_tab", tab.ordinal) }
         nextFocusStatus = null
         if (resumed && tab == Tab.STATUS) refreshHostReports()
         requestVisibleStatus()
     }
 
-    private fun bindHome(page: View) {
-        if (HomeUnlockMotion.usesLauncherOnly()) {
-            val card = page.requireViewById<View>(R.id.home_unlock_motion_card)
-            (card.parent as ViewGroup).children.forEach { child ->
-                child.visibility = if (child === card || child.id == R.id.home_heading ||
-                    child.id == R.id.wallpaper_pages_card || child.id == R.id.home_scope_card)
-                    View.VISIBLE else View.GONE
-            }
-            val control = page.requireViewById<MaterialSwitch>(R.id.home_unlock_motion)
-            control.isEnabled = HomeUnlockMotion.supportsDevice()
-            bindSwitch(page, R.id.home_unlock_motion, HomeUnlockMotion.KEY, HomeUnlockMotion.DEFAULT_ENABLED)
-            page.requireViewById<TextView>(R.id.home_unlock_motion_note).setText(R.string.home_unlock_motion_older_note)
-            bindSwitch(page, R.id.home_enabled, "home_enabled")
-            bindSwitch(page, R.id.pages, "pages")
-            return
+    private fun renderMaster(enabled: Boolean) {
+        val card = requireViewById<MaterialCardView>(R.id.master_card)
+        fun color(on: Int, off: Int) = MaterialColors.getColor(card, if (enabled) on else off)
+        card.setCardBackgroundColor(color(MaterialR.attr.colorPrimaryContainer, MaterialR.attr.colorSurfaceContainerHigh))
+        card.strokeColor = color(androidx.appcompat.R.attr.colorPrimary, MaterialR.attr.colorOutlineVariant)
+        val foreground = color(MaterialR.attr.colorOnPrimaryContainer, MaterialR.attr.colorOnSurface)
+        requireViewById<MaterialSwitch>(R.id.master).setTextColor(foreground)
+        requireViewById<TextView>(R.id.master_status_note).apply {
+            setTextColor(foreground)
+            setText(if (enabled) R.string.master_active else R.string.master_note)
         }
+    }
+
+    private fun refreshControls() {
+        pages[Tab.HOME.ordinal]?.let { setInteractive(it, true) }
+        pages[Tab.APPEARANCE.ordinal]?.let { setInteractive(it, true) }
+        // 親の切り替えで保存待ちやフォーカス再試行の条件を上書きしない。
+        gridSave.availability()
+        renderFocus(focusSettings())
+    }
+
+    private fun setInteractive(container: View, active: Boolean) {
+        val localSwitch = when (container.id) {
+            R.id.page_0, R.id.page_1 -> prefs.getBoolean("enabled", true)
+            R.id.home_settings_container -> prefs.getBoolean("home_enabled", true)
+            R.id.recents_focus_container -> prefs.getBoolean("recents_live_tile", false)
+            R.id.systemui_settings_container -> prefs.getBoolean("systemui_enabled", true)
+            R.id.preview_options_container -> prefs.getBoolean("preview_enabled", true)
+            else -> null
+        }
+        // 無効になった最上位だけを薄くし、子には操作可否を伝える。
+        if (localSwitch != null) container.alpha = if (active && !localSwitch) 0.5f else 1f
+        val enabled = active && localSwitch != false
+        if (container.isEnabled != enabled) container.isEnabled = enabled
+        if (container is ViewGroup) container.children.forEach { setInteractive(it, enabled) }
+    }
+
+    private fun bindHome(page: View) {
+        bindToggle(page, R.id.home_enabled, "home_enabled", updateFocus = !launcherOnly) { refreshControls() }
+        bindToggle(page, R.id.pages, "pages")
+        bindToggle(page, R.id.home_unlock_motion, HomeUnlockMotion.KEY, HomeUnlockMotion.DEFAULT_ENABLED)
+        if (launcherOnly) return
+
         val preview = page.requireViewById<HomeAppearancePreview>(R.id.appearance_preview)
         preview.labelMode = bindMode(page, R.id.label_mode, "label", ColorPolicy.LOCAL,
             R.string.mode_auto, R.string.mode_black, R.string.mode_white, R.string.mode_off, R.string.mode_local,
         ) { preview.labelMode = it }
         bindMode(page, R.id.drawer_mode, "drawer", 0,
             R.string.mode_native_auto, R.string.mode_black, R.string.mode_white, R.string.mode_off)
-        bindSwitch(page, R.id.home_enabled, "home_enabled", updateFocus = true)
-        bindSwitch(page, R.id.folder_return, "folder_return")
-        bindSwitch(
-            page,
-            R.id.home_skip_icon_blur,
-            LauncherTransitionIconBlur.KEY,
-            default = LauncherTransitionIconBlur.DEFAULT_ENABLED,
-        )
-        bindSwitch(page, R.id.home_graphics_trim, LauncherGraphicsTrim.KEY, default = false)
-        bindSwitch(
-            page,
-            R.id.recents_thumbnail_cache_diet,
-            RecentsThumbnailCachePolicy.KEY,
-            default = RecentsThumbnailCachePolicy.DEFAULT_ENABLED,
-        )
-        bindSwitch(page, R.id.home_unlock_motion, HomeUnlockMotion.KEY, HomeUnlockMotion.DEFAULT_ENABLED)
-        bindSwitch(page, R.id.icon_overlap_fix, "icon_overlap_fix")
-        bindSwitch(page, R.id.diy_icon_grid, "diy_icon_grid", default = false)
-        bindSwitch(page, R.id.diy_avoid_widgets, "diy_avoid_widgets", default = false)
-        bindSwitch(page, R.id.recents_live_tile, "recents_live_tile", default = false, updateFocus = true)
-        bindSwitch(page, R.id.hide_circle_search, "hide_circle_search")
-        bindSwitch(page, R.id.recents_hide_bar, "recents_hide_bar", default = false)
-        bindSwitch(page, R.id.pages, "pages")
-        page.requireViewById<View>(R.id.home_unlock_motion_card).visibility =
-            if (HomeUnlockMotion.supportsDevice()) View.VISIBLE else View.GONE
-        if (retentionSupported) {
-            page.requireViewById<View>(R.id.home_retention_card).visibility = View.VISIBLE
-            bindSwitch(page, R.id.home_retention, StockLauncherActivityRetention.HOME_KEY, false, true)
-            bindSwitch(page, R.id.recents_retention, StockLauncherActivityRetention.RECENTS_KEY, false, true)
-            val keepLabel = page.requireViewById<TextView>(R.id.snapshot_keep_label)
-            page.requireViewById<Slider>(R.id.snapshot_keep).apply {
-                value = prefs.getInt(StockSnapshotCacheTrim.KEY, StockSnapshotCacheTrim.AOSP)
-                    .coerceIn(StockSnapshotCacheTrim.MIN, StockSnapshotCacheTrim.MAX).toFloat()
-                keepLabel.text = getString(R.string.snapshot_keep, value.toInt())
-                addOnChangeListener { _, newValue, fromUser ->
-                    val keep = newValue.toInt()
-                    keepLabel.text = getString(R.string.snapshot_keep, keep)
-                    if (fromUser) {
-                        prefs.edit().putInt(StockSnapshotCacheTrim.KEY, keep).apply()
-                        notifyConfig(updateFocus = true)
-                    }
-                }
-            }
-            homeStatus = page.requireViewById(R.id.home_retention_status)
+        bindToggle(page, R.id.folder_return, "folder_return")
+        bindToggle(page, R.id.home_skip_icon_blur, LauncherTransitionIconBlur.KEY, LauncherTransitionIconBlur.DEFAULT_ENABLED)
+        bindToggle(page, R.id.icon_overlap_fix, "icon_overlap_fix")
+        bindMotion(page)
+        bindToggle(page, R.id.diy_icon_grid, "diy_icon_grid", false) { gridSave.availability() }
+        bindToggle(page, R.id.diy_avoid_widgets, "diy_avoid_widgets", false)
+        bindToggle(page, R.id.recents_live_tile, "recents_live_tile", false, updateFocus = true) { refreshControls() }
+        bindToggle(page, R.id.hide_circle_search, "hide_circle_search")
+        bindToggle(page, R.id.recents_hide_bar, "recents_hide_bar", false)
+        bindSegments(page, R.id.recents_focus_group, RecentsFocusPolicy.mode(prefs.getInt("recents_focus_mode", 0))) {
+            prefs.edit { putInt("recents_focus_mode", it) }
+            renderFocus(focusSettings())
+            notifyConfig(updateFocus = true)
         }
-        bindFocusSelector(page)
+        bindMemory(page)
         activateFocus = page.requireViewById<View>(R.id.focus_activate).apply { setOnClickListener { applyFocus() } }
         page.requireViewById<View>(R.id.layout_diagnostics).setOnClickListener {
             startActivity(Intent(this, HomeLayoutActivity::class.java))
@@ -231,21 +253,100 @@ class MainActivity : AppCompatActivity() {
         bindInfo(page, R.id.local_note_button, R.string.home_labels, R.string.local_labels_note)
         bindInfo(page, R.id.diy_note_button, R.string.diy_icon_grid, R.string.diy_icon_grid_note)
         bindInfo(page, R.id.recents_bar_info, R.string.recents_hide_bar, R.string.recents_hide_bar_note)
-        bindInfo(page, R.id.recents_live_info, R.string.recents_live_tile, R.string.recents_live_tile_note)
+        bindDetails(page, R.id.recents_live_info, R.string.recent_apps,
+            R.string.recents_live_tile to R.string.recents_live_tile_note,
+            R.string.recents_focus_mode to R.string.recents_focus_details,
+        )
         gridSave.bind(page.requireViewById(R.id.save_grid_positions))
+    }
+
+    private fun bindMotion(page: View) {
+        val group = page.requireViewById<ChipGroup>(R.id.home_motion_chips)
+        if (!HomeUnlockMotion.supportsDevice()) page.requireViewById<View>(R.id.home_unlock_motion).visibility = View.GONE
+        val options = group.children.filterIsInstance<Chip>().filter { it.isVisible }.toList()
+        val readout = page.requireViewById<TextView>(R.id.home_motion_summary)
+        fun update() {
+            readout.text = summary.motion(options.map { it.isChecked })
+        }
+        group.setOnCheckedStateChangeListener { _, _ -> update() }
+        update()
+        bindDetails(page, R.id.home_motion_info, R.string.motion_behavior,
+            R.string.folder_return to R.string.folder_return_note,
+            R.string.home_skip_icon_blur to R.string.home_skip_icon_blur_note,
+            R.string.icon_overlap_fix to R.string.icon_overlap_fix_note,
+            R.string.home_unlock_motion to R.string.home_unlock_motion_note,
+        )
+    }
+
+    private fun bindMemory(page: View) {
+        val toggle = page.requireViewById<View>(R.id.home_memory_toggle)
+        val stub = page.requireViewById<ViewStub>(R.id.home_memory_stub)
+        val arrow = page.requireViewById<TextView>(R.id.home_memory_arrow)
+        val readout = page.requireViewById<TextView>(R.id.home_memory_summary)
+        fun updateSummary() {
+            readout.text = summary.memory(
+                prefs.getBoolean(LauncherGraphicsTrim.KEY, false),
+                prefs.getBoolean(RecentsThumbnailCachePolicy.KEY, RecentsThumbnailCachePolicy.DEFAULT_ENABLED),
+                if (retentionSupported) snapshotLimit() else null,
+            )
+        }
+        // 初回展開時だけ生成し、閉じている間もヘッダーは保存値から復元する。
+        stub.setOnInflateListener { _, content -> bindMemoryContent(content, ::updateSummary) }
+        fun expand(expanded: Boolean) {
+            memoryExpanded = expanded
+            stub.visibility = if (expanded) View.VISIBLE else View.GONE
+            arrow.text = if (expanded) "▴" else "▾"
+            toggle.stateDescription = getString(if (expanded) R.string.memory_expanded else R.string.memory_collapsed)
+        }
+        toggle.setOnClickListener { expand(!memoryExpanded) }
+        expand(memoryExpanded)
+        updateSummary()
+    }
+
+    private fun snapshotLimit(): Int = prefs.getInt(StockSnapshotCacheTrim.KEY, StockSnapshotCacheTrim.AOSP)
+        .coerceIn(StockSnapshotCacheTrim.MIN, StockSnapshotCacheTrim.MAX)
+
+    private fun bindMemoryContent(page: View, updateSummary: () -> Unit) {
+        bindToggle(page, R.id.home_graphics_trim, LauncherGraphicsTrim.KEY, false, changed = updateSummary)
+        bindToggle(page, R.id.recents_thumbnail_cache_diet, RecentsThumbnailCachePolicy.KEY,
+            RecentsThumbnailCachePolicy.DEFAULT_ENABLED, changed = updateSummary)
+        bindDetails(page, R.id.home_cache_info, R.string.drawing_thumbnails,
+            R.string.home_graphics_trim to R.string.home_graphics_trim_note,
+            R.string.recents_thumbnail_cache_diet to R.string.recents_thumbnail_cache_diet_note,
+        )
+        if (!retentionSupported) return
+        page.requireViewById<View>(R.id.home_retention_section).visibility = View.VISIBLE
+        bindToggle(page, R.id.home_retention, StockLauncherActivityRetention.HOME_KEY, false, updateFocus = true)
+        bindToggle(page, R.id.recents_retention, StockLauncherActivityRetention.RECENTS_KEY, false, updateFocus = true)
+        homeStatus = page.requireViewById(R.id.home_retention_status)
         renderFocus(focusSettings())
+        val keepLabel = page.requireViewById<TextView>(R.id.snapshot_keep_label)
+        page.requireViewById<Slider>(R.id.snapshot_keep).apply {
+            value = snapshotLimit().toFloat()
+            keepLabel.text = getString(R.string.snapshot_keep, value.toInt())
+            addOnChangeListener { _, newValue, fromUser ->
+                val keep = newValue.toInt()
+                keepLabel.text = getString(R.string.snapshot_keep, keep)
+                if (fromUser) {
+                    prefs.edit { putInt(StockSnapshotCacheTrim.KEY, keep) }
+                    updateSummary()
+                    notifyConfig(updateFocus = true)
+                }
+            }
+        }
     }
 
     private fun bindAppearance(page: View) {
-        if (HomeUnlockMotion.usesLauncherOnly()) {
+        bindToggle(page, R.id.systemui_enabled, "systemui_enabled") { refreshControls() }
+        bindToggle(page, R.id.clock_date_left, "clock_date_left", false)
+        if (launcherOnly) {
+            bindInfo(page, R.id.clock_date_info, R.string.clock_date_left, R.string.clock_date_left_note)
             for (id in intArrayOf(R.id.appearance_links, R.id.appearance_volume, R.id.appearance_preview_card,
                 R.id.interaction_refresh, R.id.interaction_refresh_hint,
-                R.id.systemui_graphics_trim, R.id.systemui_graphics_trim_hint)) {
+                R.id.systemui_graphics_trim, R.id.systemui_graphics_trim_hint, R.id.status_interaction_heading,
+                R.id.appearance_footnote)) {
                 page.requireViewById<View>(id).visibility = View.GONE
             }
-            bindSwitch(page, R.id.systemui_enabled, "systemui_enabled")
-            bindSwitch(page, R.id.clock_date_left, "clock_date_left", default = false)
-            bindInfo(page, R.id.clock_date_info, R.string.clock_date_left, R.string.clock_date_left_note)
             return
         }
         page.requireViewById<View>(R.id.quick_panel_settings).setOnClickListener {
@@ -256,22 +357,28 @@ class MainActivity : AppCompatActivity() {
             if (target != null) startActivity(target)
             else android.widget.Toast.makeText(this, R.string.glass_moved, android.widget.Toast.LENGTH_LONG).show()
         }
-        bindMode(page, R.id.volume_mode, "volume", 0, R.string.volume_system, R.string.volume_light, R.string.volume_dark)
-        bindSwitch(page, R.id.systemui_enabled, "systemui_enabled")
-        bindSwitch(
+        bindSegments(page, R.id.volume_mode_group, prefs.getInt("volume", 0)) {
+            prefs.edit { putInt("volume", it) }
+            notifyConfig()
+        }
+        bindToggle(
             page,
             R.id.systemui_graphics_trim,
             SystemUiIdleGraphicsTrim.KEY,
             default = SystemUiIdleGraphicsTrim.DEFAULT_ENABLED,
         )
-        bindSwitch(page, R.id.interaction_refresh, InteractionRefresh.KEY, default = false)
-        val interactionVisibility = if (InteractionRefresh.supported()) View.VISIBLE else View.GONE
-        page.requireViewById<View>(R.id.interaction_refresh).visibility = interactionVisibility
-        page.requireViewById<View>(R.id.interaction_refresh_hint).visibility = interactionVisibility
-        bindSwitch(page, R.id.clock_date_left, "clock_date_left", default = false)
-        bindSwitch(page, R.id.preview_enabled, "preview_enabled")
-        bindSwitch(page, R.id.preview, "preview", default = false)
-        bindInfo(page, R.id.clock_date_info, R.string.clock_date_left, R.string.clock_date_left_note)
+        bindToggle(page, R.id.interaction_refresh, InteractionRefresh.KEY, default = false)
+        val refreshSupported = InteractionRefresh.supported()
+        page.requireViewById<View>(R.id.interaction_refresh).isVisible = refreshSupported
+        page.requireViewById<View>(R.id.interaction_refresh_hint).isVisible = refreshSupported
+        val details = buildList {
+            add(R.string.clock_date_left to R.string.clock_date_left_note)
+            if (refreshSupported) add(R.string.interaction_refresh to R.string.interaction_refresh_hint)
+            add(R.string.systemui_graphics_trim to R.string.systemui_graphics_trim_details)
+        }
+        bindDetails(page, R.id.clock_date_info, R.string.status_interaction, *details.toTypedArray())
+        bindToggle(page, R.id.preview_enabled, "preview_enabled") { refreshControls() }
+        bindToggle(page, R.id.preview, "preview", default = false)
         bindInfo(page, R.id.preview_info, R.string.live_preview, R.string.preview_note)
     }
 
@@ -317,38 +424,30 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, LicensesActivity::class.java))
         }
         val uiPrefs = getSharedPreferences("app_ui", Context.MODE_PRIVATE)
-        page.requireViewById<View>(R.id.app_theme).setOnClickListener {
-            val modes = intArrayOf(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM, AppCompatDelegate.MODE_NIGHT_NO,
-                AppCompatDelegate.MODE_NIGHT_YES)
-            val selected = modes.indexOf(uiPrefs.getInt("night", modes[0])).coerceAtLeast(0)
-            MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.app_theme)
-                .setSingleChoiceItems(
-                    arrayOf(getString(R.string.volume_system), getString(R.string.volume_light), getString(R.string.volume_dark)),
-                    selected,
-                ) { dialog, picked ->
-                    uiPrefs.edit().putInt("night", modes[picked]).apply()
-                    dialog.dismiss()
-                    AppCompatDelegate.setDefaultNightMode(modes[picked])
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
+        val modes = intArrayOf(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM, AppCompatDelegate.MODE_NIGHT_NO,
+            AppCompatDelegate.MODE_NIGHT_YES)
+        bindSegments(page, R.id.app_theme_group, modes.indexOf(uiPrefs.getInt("night", modes[0]))) {
+            uiPrefs.edit { putInt("night", modes[it]) }
+            AppCompatDelegate.setDefaultNightMode(modes[it])
         }
         page.requireViewById<MaterialSwitch>(R.id.dynamic_ui).apply {
             isChecked = uiPrefs.getBoolean("dynamic", false)
             setOnCheckedChangeListener { _, on ->
-                uiPrefs.edit().putBoolean("dynamic", on).apply()
+                uiPrefs.edit { putBoolean("dynamic", on) }
                 recreate()
             }
         }
     }
 
-    private fun bindSwitch(view: View, id: Int, key: String, default: Boolean = true, updateFocus: Boolean = false) {
-        view.requireViewById<MaterialSwitch>(id).apply {
+    private fun bindToggle(
+        view: View, id: Int, key: String, default: Boolean = true, updateFocus: Boolean = false,
+        changed: () -> Unit = {},
+    ) {
+        view.requireViewById<CompoundButton>(id).apply {
             isChecked = prefs.getBoolean(key, default)
             setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(key, checked).apply()
-                if (key == "enabled" || key == "home_enabled" || key == "diy_icon_grid") gridSave.availability()
+                prefs.edit { putBoolean(key, checked) }
+                changed()
                 notifyConfig(updateFocus)
             }
         }
@@ -364,7 +463,7 @@ class MainActivity : AppCompatActivity() {
             setOnItemClickListener { parent, _, position, _ ->
                 val selected = values.indexOf(parent.getItemAtPosition(position))
                 if (selected >= 0 && prefs.getInt(key, fallback) != selected) {
-                    prefs.edit().putInt(key, selected).apply()
+                    prefs.edit { putInt(key, selected) }
                     changed(selected)
                     notifyConfig()
                 }
@@ -373,30 +472,42 @@ class MainActivity : AppCompatActivity() {
         return mode
     }
 
-    private fun bindFocusSelector(page: View) {
-        val choices = listOf(getString(R.string.focus_native), getString(R.string.focus_notify), getString(R.string.focus_preserve))
-        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, choices)
-        page.requireViewById<MaterialAutoCompleteTextView>(R.id.recents_focus_mode).apply {
-            setAdapter(adapter)
-            setText(choices[RecentsFocusPolicy.mode(prefs.getInt("recents_focus_mode", 0))], false)
-            setOnItemClickListener { parent, _, position, _ ->
-                val selected = choices.indexOf(parent.getItemAtPosition(position))
-                if (selected >= 0) {
-                    prefs.edit().putInt("recents_focus_mode", selected).apply()
-                    notifyConfig(updateFocus = true)
+    private fun bindSegments(page: View, id: Int, selected: Int, changed: (Int) -> Unit) {
+        val group = page.requireViewById<MaterialButtonToggleGroup>(id)
+        // グループへの追加時にライブラリが上限を1行に戻すため、追加後に設定する。
+        val ids = group.children.map { button ->
+            (button as MaterialButton).maxLines = 2
+            button.id
+        }.toList()
+        group.check(ids.getOrElse(selected) { ids.first() })
+        group.addOnButtonCheckedListener { _, checkedId, checked ->
+            if (checked) changed(ids.indexOf(checkedId))
+        }
+    }
+
+    private fun bindDetails(page: View, id: Int, title: Int, vararg sections: Pair<Int, Int>) {
+        page.requireViewById<View>(id).setOnClickListener {
+            val message = buildSpannedString {
+                sections.forEachIndexed { index, (heading, note) ->
+                    if (index > 0) append("\n\n")
+                    bold { append(getText(heading)) }
+                    append('\n')
+                    append(getText(note))
                 }
             }
-            setOnClickListener { adapter.filter.filter(null) { showDropDown() } }
+            showInfo(title, message)
         }
     }
 
     private fun bindInfo(view: View, id: Int, title: Int, message: Int) {
-        view.requireViewById<View>(id).setOnClickListener {
-            MaterialAlertDialogBuilder(this).setTitle(title).setMessage(message)
-                .setPositiveButton(R.string.close, null).show()
-            .findViewById<android.widget.TextView>(android.R.id.message)
+        view.requireViewById<View>(id).setOnClickListener { showInfo(title, getText(message)) }
+    }
+
+    private fun showInfo(title: Int, message: CharSequence) {
+        MaterialAlertDialogBuilder(this).setTitle(title).setMessage(message)
+            .setPositiveButton(R.string.close, null).show()
+            .findViewById<TextView>(android.R.id.message)
             ?.setLineSpacing(4 * resources.displayMetrics.density, 1f)
-        }
     }
 
     private fun notifyConfig(updateFocus: Boolean = false) {
@@ -541,7 +652,7 @@ class MainActivity : AppCompatActivity() {
                 names,
                 selected,
                 android.content.DialogInterface.OnClickListener { d: android.content.DialogInterface?, index: Int ->
-                    prefs.edit().putString("language", tags[index]).apply()
+                    prefs.edit { putString("language", tags[index]) }
                     d!!.dismiss()
                     AppCompatDelegate.setApplicationLocales(
                         LocaleListCompat.forLanguageTags(tags[index]),
@@ -678,6 +789,7 @@ class MainActivity : AppCompatActivity() {
             if (page != null) scrollPositions[index] = page.scrollY
         }
         outState.putIntArray(SCROLL_POSITIONS, scrollPositions)
+        outState.putBoolean(MEMORY_EXPANDED, memoryExpanded)
         super.onSaveInstanceState(outState)
     }
 
@@ -702,6 +814,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val MEMORY_EXPANDED = "memory_expanded"
         private const val SCROLL_POSITIONS = "tab_scroll_positions"
         private var rootRequested: Boolean = false
 

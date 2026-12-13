@@ -13,7 +13,7 @@ import com.google.android.material.chip.Chip
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
-/* Accessible state shape, icon and badge; never relies on color alone. */
+/** 色だけに頼らず、アイコンとバッジでも適用状態を伝える。 */
 class HookStatusCard(context: Context, title: Int) : MaterialCardView(context) {
     private val detail: TextView
     private val badge: Chip
@@ -24,8 +24,9 @@ class HookStatusCard(context: Context, title: Int) : MaterialCardView(context) {
     private var currentInfo = ""
 
     init {
-        setRadius(dp(28).toFloat())
-        setStrokeWidth(0)
+        setRadius(dp(20).toFloat())
+        setStrokeWidth(dp(1))
+        setStrokeColor(MaterialColors.getColor(this, com.google.android.material.R.attr.colorOutlineVariant))
         setCardElevation(0f)
         setCardBackgroundColor(
             MaterialColors.getColor(
@@ -34,7 +35,7 @@ class HookStatusCard(context: Context, title: Int) : MaterialCardView(context) {
             )
         )
         val params = LayoutParams(-1, -2)
-        params.topMargin = dp(12)
+        params.bottomMargin = dp(8)
         setLayoutParams(params)
         val box = LinearLayout(context)
         box.setOrientation(LinearLayout.VERTICAL)

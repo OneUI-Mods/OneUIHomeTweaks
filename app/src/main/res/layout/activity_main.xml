@@ -7,13 +7,15 @@
   android:background="?attr/colorSurface"
   android:layout_width="match_parent"
   android:layout_height="match_parent">
-  <!-- Portrait: title above the master strip. Landscape (values-land): one shared row. -->
+  <!-- 縦画面は上下に、横画面は左右に並べる。 -->
   <LinearLayout style="@style/TweaksHeader">
     <com.google.android.material.appbar.MaterialToolbar
       style="@style/TweaksTopBar"
       app:title="@string/app_name"
       app:titleTextAppearance="@style/TextAppearance.Material3.TitleLarge" />
-    <com.google.android.material.card.MaterialCardView style="@style/TweaksMasterCard">
+    <com.google.android.material.card.MaterialCardView
+      android:id="@+id/master_card"
+      style="@style/TweaksMasterCard">
       <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -23,7 +25,13 @@
         <com.google.android.material.materialswitch.MaterialSwitch
           android:id="@+id/master"
           style="@style/TweaksMasterSwitch"
+          android:saveEnabled="false"
           android:text="@string/master" />
+        <TextView
+          android:id="@+id/master_status_note"
+          style="@style/TweaksSummary"
+          android:layout_marginBottom="8dp"
+          android:accessibilityLiveRegion="polite" />
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
   </LinearLayout>
@@ -58,6 +66,7 @@
   </FrameLayout>
   <com.google.android.material.bottomnavigation.BottomNavigationView
     android:id="@+id/navigation"
+    android:saveEnabled="false"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="?attr/colorSurfaceContainer"

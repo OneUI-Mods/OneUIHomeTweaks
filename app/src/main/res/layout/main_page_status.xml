@@ -18,12 +18,11 @@
       android:layout_height="wrap_content"
       android:orientation="vertical" />
     <com.google.android.material.card.MaterialCardView
-      style="@style/TweaksCard"
-      android:layout_marginTop="4dp">
+      style="@style/TweaksCard">
       <LinearLayout
         style="@style/TweaksCardBody"
         android:paddingTop="16dp"
-        android:paddingEnd="20dp"
+        android:paddingHorizontal="20dp"
         android:paddingBottom="18dp">
         <TextView
           android:id="@+id/root_status"
@@ -32,7 +31,7 @@
           android:accessibilityLiveRegion="polite"
           android:text="@string/root_pending"
           android:textAppearance="@style/TextAppearance.Material3.TitleMedium"
-          android:textColor="?attr/colorOnSurface" />
+          android:textColor="?attr/colorPrimary" />
         <TextView
           style="@style/TweaksNote"
           android:layout_marginTop="6dp"

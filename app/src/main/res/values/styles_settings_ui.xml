@@ -1,13 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  "Hairline" settings language shared with Galaxy Glass Tools (GlassTools* styles).
-  Quiet outlined tiles, a primary-outlined master strip, small primary eyebrow page
-  labels, tick-less sliders with tabular readouts and 14dp soft-square actions.
-  Landscape overrides live in values-land/styles_settings_ui.xml (keep names in sync).
--->
 <resources>
 
-    <!-- Header: toolbar stacked above the master strip (portrait). -->
     <style name="TweaksHeader">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
@@ -35,20 +28,19 @@
         <item name="cardElevation">0dp</item>
         <item name="strokeWidth">1.5dp</item>
         <item name="strokeColor">?attr/colorPrimary</item>
-        <item name="cardBackgroundColor">?attr/colorSurfaceContainerHigh</item>
+        <item name="cardBackgroundColor">?attr/colorPrimaryContainer</item>
     </style>
 
     <style name="TweaksMasterSwitch">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:minHeight">56dp</item>
+        <item name="android:minHeight">48dp</item>
         <item name="android:paddingTop">4dp</item>
         <item name="android:paddingBottom">4dp</item>
         <item name="android:textAppearance">@style/TextAppearance.Material3.TitleMedium</item>
-        <item name="android:textColor">?attr/colorOnSurface</item>
+        <item name="android:textColor">?attr/colorOnPrimaryContainer</item>
     </style>
 
-    <!-- Pages -->
     <style name="TweaksPageContent">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
@@ -59,7 +51,6 @@
         <item name="android:paddingBottom">32dp</item>
     </style>
 
-    <!-- Small primary eyebrow instead of a large headline that repeats the nav label. -->
     <style name="TweaksPageTitle">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
@@ -72,7 +63,6 @@
         <item name="android:letterSpacing">0.04</item>
     </style>
 
-    <!-- Tiles -->
     <style name="TweaksCard" parent="Widget.Material3.CardView.Outlined">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
@@ -84,7 +74,6 @@
         <item name="cardBackgroundColor">?attr/colorSurfaceContainerLow</item>
     </style>
 
-    <!-- Tinted tile used only for scope gates (feature on/off for a whole target). -->
     <style name="TweaksScopeCard" parent="TweaksCard">
         <item name="strokeWidth">0dp</item>
         <item name="cardBackgroundColor">?attr/colorSecondaryContainer</item>
@@ -100,7 +89,6 @@
         <item name="android:paddingBottom">16dp</item>
     </style>
 
-    <!-- Body for list-like tiles made of full-width row buttons. -->
     <style name="TweaksListBody">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
@@ -156,8 +144,8 @@
         <item name="android:layout_marginBottom">2dp</item>
     </style>
 
-    <!-- Inline "Details" link with an info glyph, aligned to the text column. -->
     <style name="TweaksDetailsButton" parent="Widget.Material3.Button.TextButton.Icon">
+        <item name="android:saveEnabled">false</item>
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_marginStart">-12dp</item>
@@ -169,8 +157,8 @@
         <item name="cornerRadius">14dp</item>
     </style>
 
-    <!-- iconGravity textStart keeps the glyph attached to the centred label (review fix). -->
     <style name="TweaksActionTonal" parent="Widget.Material3.Button.TonalButton">
+        <item name="android:saveEnabled">false</item>
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:minHeight">52dp</item>
@@ -180,6 +168,7 @@
     </style>
 
     <style name="TweaksActionOutlined" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:saveEnabled">false</item>
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:minHeight">52dp</item>
@@ -189,8 +178,8 @@
         <item name="strokeColor">?attr/colorOutline</item>
     </style>
 
-    <!-- Full-width list row (icon + title) inside a TweaksListBody tile. -->
     <style name="TweaksRowButton" parent="Widget.Material3.Button.TextButton.Icon">
+        <item name="android:saveEnabled">false</item>
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:minHeight">56dp</item>
@@ -205,7 +194,6 @@
         <item name="cornerRadius">14dp</item>
     </style>
 
-    <!-- Navigation row without icon (opens another screen). -->
     <style name="TweaksNavRow" parent="TweaksRowButton">
         <item name="android:minHeight">60dp</item>
         <item name="android:paddingStart">18dp</item>
@@ -246,7 +234,6 @@
         <item name="android:fontFeatureSettings">tnum</item>
     </style>
 
-    <!-- In-tile section label (Quick panel editor). -->
     <style name="TweaksTileEyebrow">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
@@ -255,5 +242,92 @@
         <item name="android:textAppearance">@style/TextAppearance.Material3.LabelLarge</item>
         <item name="android:textColor">?attr/colorPrimary</item>
         <item name="android:letterSpacing">0.04</item>
+    </style>
+
+    <style name="TweaksColumn">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">vertical</item>
+    </style>
+
+    <style name="TweaksNestedOptions" parent="TweaksColumn">
+        <item name="android:background">@drawable/settings_accent</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:layout_marginTop">4dp</item>
+    </style>
+
+    <style name="TweaksCategory" parent="TweaksTileEyebrow">
+        <item name="android:textAppearance">@style/TextAppearance.Material3.TitleMedium</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:layout_marginBottom">8dp</item>
+        <item name="android:accessibilityHeading">true</item>
+    </style>
+
+    <style name="TweaksSection" parent="TweaksTileEyebrow">
+        <item name="android:textColor">?attr/colorOnSurface</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:layout_marginTop">4dp</item>
+        <item name="android:layout_marginBottom">4dp</item>
+        <item name="android:accessibilityHeading">true</item>
+    </style>
+
+    <style name="TweaksSummary">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textAppearance">@style/TextAppearance.Material3.BodySmall</item>
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+    </style>
+
+    <style name="TweaksChips" parent="Widget.Material3.ChipGroup">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:saveEnabled">false</item>
+        <item name="singleSelection">false</item>
+        <item name="selectionRequired">false</item>
+        <item name="singleLine">false</item>
+        <item name="chipSpacingHorizontal">8dp</item>
+        <item name="chipSpacingVertical">0dp</item>
+    </style>
+
+    <style name="TweaksFilterChip" parent="Widget.Material3.Chip.Filter">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:checkable">true</item>
+        <item name="android:saveEnabled">false</item>
+        <item name="checkedIconVisible">true</item>
+        <item name="ensureMinTouchTargetSize">true</item>
+        <item name="chipMinTouchTargetSize">48dp</item>
+        <item name="chipStartPadding">6dp</item>
+        <item name="chipEndPadding">6dp</item>
+        <item name="textStartPadding">5dp</item>
+        <item name="textEndPadding">5dp</item>
+    </style>
+
+    <style name="TweaksSegmentedGroup" parent="Widget.Material3.MaterialButtonToggleGroup">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:saveEnabled">false</item>
+        <item name="android:baselineAligned">false</item>
+        <item name="singleSelection">true</item>
+        <item name="selectionRequired">true</item>
+    </style>
+
+    <style name="TweaksSegmentedButton" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:saveEnabled">false</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingHorizontal">8dp</item>
+        <item name="android:paddingVertical">6dp</item>
+        <item name="android:singleLine">false</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textAppearance">@style/TextAppearance.Material3.LabelLarge</item>
+        <item name="android:textColor">@color/settings_segment_text</item>
+        <item name="backgroundTint">@color/settings_segment_fill</item>
     </style>
 </resources>

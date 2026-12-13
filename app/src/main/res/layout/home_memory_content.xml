@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout
+  xmlns:android="http://schemas.android.com/apk/res/android"
+  android:id="@+id/home_memory_content"
+  style="@style/TweaksCardBody">
+  <TextView
+    style="@style/TweaksSection"
+    android:text="@string/drawing_thumbnails" />
+  <com.google.android.material.chip.ChipGroup style="@style/TweaksChips">
+    <com.google.android.material.chip.Chip
+      android:id="@+id/home_graphics_trim"
+      style="@style/TweaksFilterChip"
+      android:text="@string/home_graphics_trim"
+      android:saveEnabled="false" />
+    <com.google.android.material.chip.Chip
+      android:id="@+id/recents_thumbnail_cache_diet"
+      style="@style/TweaksFilterChip"
+      android:text="@string/recents_thumbnail_cache_diet"
+      android:saveEnabled="false" />
+  </com.google.android.material.chip.ChipGroup>
+  <com.google.android.material.button.MaterialButton
+    android:id="@+id/home_cache_info"
+    style="@style/TweaksDetailsButton"
+    android:text="@string/status_details" />
+  <LinearLayout
+    android:id="@+id/home_retention_section"
+    style="@style/TweaksColumn"
+    android:visibility="gone">
+    <com.google.android.material.divider.MaterialDivider style="@style/TweaksDivider" />
+    <TextView
+      style="@style/TweaksSection"
+      android:text="@string/retention_title" />
+    <com.google.android.material.chip.ChipGroup style="@style/TweaksChips">
+      <com.google.android.material.chip.Chip
+        android:id="@+id/home_retention"
+        style="@style/TweaksFilterChip"
+        android:text="@string/home_retention"
+        android:saveEnabled="false" />
+      <com.google.android.material.chip.Chip
+        android:id="@+id/recents_retention"
+        style="@style/TweaksFilterChip"
+        android:text="@string/recents_retention"
+        android:saveEnabled="false" />
+    </com.google.android.material.chip.ChipGroup>
+    <TextView
+      style="@style/TweaksNote"
+      android:text="@string/home_retention_note" />
+    <com.google.android.material.divider.MaterialDivider style="@style/TweaksDivider" />
+    <TextView
+      android:id="@+id/snapshot_keep_label"
+      android:layout_width="match_parent"
+      android:layout_height="wrap_content"
+      android:labelFor="@id/snapshot_keep"
+      android:text="@string/snapshot_keep"
+      android:textAppearance="@style/TextAppearance.Material3.TitleMedium"
+      android:textColor="?attr/colorOnSurface" />
+    <com.google.android.material.slider.Slider
+      android:id="@+id/snapshot_keep"
+      style="@style/TweaksSlider"
+      android:saveEnabled="false"
+      android:layout_marginTop="2dp"
+      android:valueFrom="2"
+      android:valueTo="20"
+      android:stepSize="1" />
+    <TextView
+      style="@style/TweaksNote"
+      android:text="@string/snapshot_keep_note" />
+    <TextView
+      android:id="@+id/home_retention_status"
+      android:visibility="gone"
+      android:layout_width="match_parent"
+      android:layout_height="wrap_content"
+      android:layout_marginTop="12dp"
+      android:accessibilityLiveRegion="polite"
+      android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
+      android:textColor="?attr/colorPrimary" />
+  </LinearLayout>
+</LinearLayout>

@@ -34,8 +34,8 @@ android {
         applicationId = "net.ryuya_dev.oneuihometweaks"
         minSdk = 35
         targetSdk = 37
-        versionCode = 418
-        versionName = "0.21.351"
+        versionCode = 419
+        versionName = "0.21.352"
         ndk {
             // Galaxy 実機は 64bit arm64-v8a 専用のため不要 ABI（libdexkit 等）を除外して APK を軽量化
             abiFilters += "arm64-v8a"
@@ -123,7 +123,7 @@ android {
         )
         testInstrumentationRunner = "net.ryuya_dev.oneuihometweaks.MemoryInstrumentation"
         buildConfigField("boolean", "LAUNCHER_CPU_ICON_UPLOAD", launcherCpuIconUpload.toString())
-        // Live-card diagnostics are opt-in for local investigation, never default release behavior.
+        // ライブ表示の診断はローカル調査用で、通常の配布版では無効にする。
         buildConfigField(
             "boolean",
             "RECENTS_LIVE_TRACE",
