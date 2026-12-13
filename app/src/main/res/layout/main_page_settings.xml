@@ -44,11 +44,7 @@
             android:saveEnabled="false" />
         </com.google.android.material.button.MaterialButtonToggleGroup>
         <com.google.android.material.divider.MaterialDivider style="@style/TweaksDivider" />
-        <com.google.android.material.materialswitch.MaterialSwitch
-          android:id="@+id/dynamic_ui"
-          style="@style/TweaksSwitch"
-          android:text="@string/dynamic_ui"
-          android:saveEnabled="false" />
+        <include layout="@layout/material_you" />
       </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 

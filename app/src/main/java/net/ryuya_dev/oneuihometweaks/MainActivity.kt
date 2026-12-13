@@ -429,13 +429,7 @@ class MainActivity : AppCompatActivity() {
             uiPrefs.edit { putInt("night", modes[it]) }
             AppCompatDelegate.setDefaultNightMode(modes[it])
         }
-        page.requireViewById<MaterialSwitch>(R.id.dynamic_ui).apply {
-            isChecked = uiPrefs.getBoolean("dynamic", true)
-            setOnCheckedChangeListener { _, on ->
-                uiPrefs.edit { putBoolean("dynamic", on) }
-                recreate()
-            }
-        }
+        bindMaterialYou(page)
     }
 
     private fun bindToggle(

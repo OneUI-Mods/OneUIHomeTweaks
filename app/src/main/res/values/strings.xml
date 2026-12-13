@@ -101,7 +101,7 @@
   <string name="grid_save_changed">The layout changed during confirmation. No positions were written. Preview the layout again.</string>
   <string name="grid_save_failed">The save could not be confirmed. Check the layout on Home before trying again.</string>
   <string name="app_theme">App theme</string>
-  <string name="dynamic_ui">Use wallpaper colors in the app</string>
+  <string name="dynamic_ui">Material You</string>
   <string name="recents_live_tile">Keep the last app live in Recents</string>
   <string name="recents_live_tile_note">Continues rendering only the last app in native portrait or landscape Recents, preserving the Home Up layout. Perspective animations temporarily use the native snapshot. Protected or incompatible tasks use standard behavior. Experimental: Android 17 / One UI 9, gesture navigation only. App playback and audio policies are unchanged.</string>
   <string name="status_ready">Ready</string>

@@ -101,7 +101,7 @@
   <string name="grid_save_changed">確認中に配置が変わりました。書き込みは中止しました。もう一度プレビューを確認してください。</string>
   <string name="grid_save_failed">保存完了を確認できませんでした。ホームで配置を確認し、必要に応じてもう一度お試しください。</string>
   <string name="app_theme">アプリのテーマ</string>
-  <string name="dynamic_ui">壁紙の色をアプリに使う</string>
+  <string name="dynamic_ui">Material You</string>
   <string name="recents_live_tile">履歴で最後のアプリの描画を続ける</string>
   <string name="recents_live_tile_note">標準の縦画面・横画面の履歴で、最後のアプリだけ描画を続けます。画面の向きと遷移はSamsung標準の処理に従います。Home Upの配置を維持し、遠近変形中は一時的に標準の静止画を使います。保護されたアプリや非対応の構成は標準動作に戻します。実験的機能：Android 17 / One UI 9、ジェスチャー操作のみ。アプリ側の再生・音声の制御は変更しません。</string>
   <string name="status_ready">準備完了</string>
