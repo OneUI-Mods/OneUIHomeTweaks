@@ -69,6 +69,13 @@ class RecentsLiveTileHooks {
 
     private val sessions: MutableMap<Any?, RecentsLiveTileHooks.Session?> =
         WeakHashMap<Any?, RecentsLiveTileHooks.Session?>()
+    // release() でセッションが消えた後の invalidate() まで起動履歴を残す。
+    private val recentsStartedManagers: MutableMap<Any, Boolean> = WeakHashMap()
+    private var lastSystemController: java.lang.ref.WeakReference<Any>? = null
+    private var startingInfoField: Field? = null
+    private var isRecentsStartedField: Field? = null
+    private var setRecentScreenStateMethod: Method? = null
+    private var recentNormalInstance: Any? = null
     private val gestures: MutableMap<Any?, RecentsLiveTileHooks.Session?> =
         WeakHashMap<Any?, RecentsLiveTileHooks.Session?>()
     private val hooks: MutableList<ModernHook.Handle?> = ArrayList<ModernHook.Handle?>()
@@ -346,6 +353,14 @@ class RecentsLiveTileHooks {
             RecentsLiveTileHooks.method(manager!!, "getSystemController", controllerType)
         recentTarget = controllerType!!.compatibleMethod("getCurrentRecentTarget")
         check(recentTarget!!.getReturnType() == View::class.java) { "Recent target changed" }
+        startingInfoField = runCatching {
+            manager.compatibleDeclaredField("startingInfo").apply { isAccessible = true }
+        }.getOrNull()
+        isRecentsStartedField = runCatching {
+            startingInfoField?.type?.compatibleDeclaredField("isRecentsStarted")?.apply {
+                isAccessible = true
+            }
+        }.getOrNull()
         val proxy =
             RecentsLiveTileHooks.type(
                 loader,
@@ -800,8 +815,13 @@ class RecentsLiveTileHooks {
                 decision,
                 true,
                 RecentsLiveTileHooks.Action { p: ModernHook.Param? ->
-                    if (sessions.containsKey(p!!.thisObject) && JavaBoolean.TRUE != p!!.args[0])
-                        p!!.setResult(true)
+                    val manager = p!!.thisObject ?: return@Action
+                    if (sessions.containsKey(manager) && JavaBoolean.TRUE != p.args[0])
+                        p.setResult(true)
+                    if (p.getResult() == JavaBoolean.TRUE) {
+                        recentsStartedManagers[manager] = true
+                        captureSystemController(manager)
+                    }
                 },
             )
             // needRecentsActivityCall を強制有効化したセッション中にホームへ戻る際、
@@ -1086,24 +1106,10 @@ class RecentsLiveTileHooks {
                     releaseForLaunch(launchView, p!!.args[0], "recents task launch")
                 },
             )
-            // Restore native focus retention before invalidate can return focus to the source
-            // Activity.
-            // Restoring afterwards misses DecorView.mStayFocus initialization on a cancelled
-            // gesture.
-            hook(
-                invalidate,
-                false,
-                RecentsLiveTileHooks.Action { p: ModernHook.Param? ->
-                    focus.end(focusOwners.remove(p!!.thisObject))
-                },
-            )
-            hook(
-                invalidate,
-                true,
-                RecentsLiveTileHooks.Action { p: ModernHook.Param? ->
-                    end(sessions.remove(p!!.thisObject))
-                },
-            )
+            hookInvalidate(invalidate!!)
+            runCatching { hookRecentsOpenRecovery(loader, controllerType) }.onFailure { error ->
+                HookEntry.log("RECENTS_LIVE_OPEN_RECOVERY_WARN ${error.javaClass.simpleName}: ${error.message}")
+            }
             // initialize() can run before ActivityThread publishes mInitialApplication. The
             // supplied
             // Application context is already attached; getApplicationContext() can still return
@@ -1124,6 +1130,111 @@ class RecentsLiveTileHooks {
             if (t is Exception) throw t
             throw IllegalStateException(t)
         }
+    }
+
+    private fun captureSystemController(manager: Any) {
+        runCatching {
+            val controller = systemController?.invoke(manager) ?: return
+            if (lastSystemController?.get() !== controller) {
+                lastSystemController = java.lang.ref.WeakReference(controller)
+            }
+        }
+    }
+
+    private fun hookInvalidate(invalidate: Method) {
+        // 前後で同じ Param を共有し、純正処理が例外を投げても元のオブジェクトを復元する。
+        hooks.add(
+            ModernHook.hookMethod(
+                invalidate,
+                object : ModernHook.Callback() {
+                    override fun beforeHookedMethod(param: ModernHook.Param) {
+                        // キャンセル時の DecorView.mStayFocus 初期化に間に合うよう、フォーカスを先に戻す。
+                        runHook(param) { focus.end(focusOwners.remove(param.thisObject)) }
+                        if (failed || Looper.myLooper() != Looper.getMainLooper()) return
+                        val manager = param.thisObject ?: return
+                        val hadRecentsStart = recentsStartedManagers.remove(manager) == true
+                        if (!enabled && !hadRecentsStart) return
+                        captureSystemController(manager)
+                        runCatching { restoreRecentsStartForInvalidate(param, manager, hadRecentsStart) }
+                    }
+
+                    override fun afterHookedMethod(param: ModernHook.Param) {
+                        val restored = param.getObjectExtra("restoredRecentsStartInfo")
+                        if (restored != null) {
+                            runCatching { isRecentsStartedField?.setBoolean(restored, false) }
+                        }
+                        runHook(param) { end(sessions.remove(param.thisObject)) }
+                    }
+                },
+            )
+        )
+    }
+
+    private fun restoreRecentsStartForInvalidate(
+        param: ModernHook.Param,
+        manager: Any,
+        hadRecentsStart: Boolean,
+    ) {
+        val started = isRecentsStartedField ?: return
+        val info = startingInfoField?.get(manager) ?: return
+        val shouldReset = RecentsTransitionStatePolicy.shouldForceResetOnInvalidate(
+            recentsStartedInSession = hadRecentsStart,
+            currentStartingInfoIsRecentsStarted = started.getBoolean(info),
+        )
+        if (!shouldReset) return
+
+        // continueCatch() 中は触らず、純正のリセット処理に遷移終了を待たせる。
+        started.setBoolean(info, true)
+        param.setObjectExtra("restoredRecentsStartInfo", info)
+        HookEntry.log("RECENTS_LIVE_RESTORE_TRANSITION_STATE reason=continue_catch")
+    }
+
+    private fun hookRecentsOpenRecovery(loader: ClassLoader?, controllerType: Class<*>) {
+        val stateType = DexSymbols.findClass("com.honeyspace.sdk.HoneyState", false, loader)
+        setRecentScreenStateMethod = controllerType.compatibleMethod("setRecentScreenState", stateType)
+        val normal = DexSymbols.findClass("com.honeyspace.sdk.RecentScreen\$Normal", false, loader)
+        recentNormalInstance = normal.compatibleField("INSTANCE").get(null)
+        val delegate = DexSymbols.findClass(
+            "com.honeyspace.transition.delegate.RecentsOpenAnimationDelegate", false, loader,
+        )
+        val managerType = DexSymbols.findClass("com.honeyspace.sdk.HoneyScreenManager", false, loader)
+        val screenManager = field(delegate, "screenMgr", managerType)!!
+        val onAnimationStart = delegate.declaredMethods.firstOrNull {
+            it.name == "onAnimationStart" && it.parameterTypes.size == 5
+        } ?: throw NoSuchMethodException("RecentsOpenAnimationDelegate.onAnimationStart")
+        val screenName = DexSymbols.findClass("com.honeyspace.sdk.HoneyScreen\$Name", false, loader)
+        val recents = screenName.compatibleField("RECENTS").get(null)
+        val getScreen = managerType.compatibleMethod("getScreen", screenName)
+        val screen = DexSymbols.findClass("com.honeyspace.sdk.HoneyScreen", false, loader)
+        val getState = screen.compatibleMethod("getCurrentHoneyState")
+        hooks.add(
+            ModernHook.hookMethod(
+                onAnimationStart,
+                object : ModernHook.Callback() {
+                    override fun beforeHookedMethod(param: ModernHook.Param) {
+                        if (failed || Looper.myLooper() != Looper.getMainLooper()) return
+                        runCatching {
+                            val manager = screenManager.get(param.thisObject) ?: return
+                            val recentsScreen = getScreen.invoke(manager, recents) ?: return
+                            val stateClassName = getState.invoke(recentsScreen)?.javaClass?.name
+                            val shouldRecover =
+                                RecentsTransitionStatePolicy.shouldRecoverStuckTransitionOnOpen(
+                                    stateClassName,
+                                    hasActiveLiveGesture = sessions.isNotEmpty(),
+                                )
+                            if (!shouldRecover) return
+                            val controller = lastSystemController?.get() ?: return
+                            val setState = setRecentScreenStateMethod ?: return
+                            val normalState = recentNormalInstance ?: return
+                            setState.invoke(controller, normalState)
+                            HookEntry.log("RECENTS_LIVE_RECOVER_STUCK_TRANSITION source=open_delegate")
+                        }.onFailure { error ->
+                            HookEntry.log("RECENTS_LIVE_OPEN_RECOVERY_WARN ${error.javaClass.simpleName}: ${error.message}")
+                        }
+                    }
+                },
+            )
+        )
     }
 
     @Throws(Exception::class)
@@ -1261,6 +1372,7 @@ class RecentsLiveTileHooks {
         )
             return
         val s = RecentsLiveTileHooks.Session(p.thisObject!!, owner, nativeHold!!.getBoolean(owner))
+        captureSystemController(p.thisObject)
         s.taskId = (p.args[0] as Int?)!!
         resolveLauncherPreserveBlur(s)
         if (focusMode != 0) {
@@ -1712,6 +1824,8 @@ class RecentsLiveTileHooks {
     fun uninstall() {
         enabled = false
         release("uninstall")
+        recentsStartedManagers.clear()
+        lastSystemController = null
         HomeFolderBridgeBlur.clear("uninstall")
         for (h in hooks) try {
             h!!.unhook()
@@ -1738,36 +1852,36 @@ class RecentsLiveTileHooks {
         @Throws(Exception::class) fun run(p: ModernHook.Param?)
     }
 
+    private inline fun runHook(p: ModernHook.Param, action: () -> Unit) {
+        if (
+            !enabled ||
+                failed ||
+                p.hasThrowable() ||
+                Looper.myLooper() != Looper.getMainLooper()
+        )
+            return
+        try {
+            action()
+        } catch (t: Throwable) {
+            failed = true
+            error = t.javaClass.getSimpleName()
+            uninstall()
+            setDiagnostic("error:" + t.javaClass.getSimpleName())
+            HookEntry.log("RECENTS_LIVE_DISABLED " + t)
+        }
+    }
+
     private fun hook(method: Method?, after: Boolean, action: RecentsLiveTileHooks.Action) {
         hooks.add(
             ModernHook.hookMethod(
                 method!!,
                 object : ModernHook.Callback() {
-                    fun run(p: ModernHook.Param) {
-                        if (
-                            !enabled ||
-                                failed ||
-                                p.hasThrowable() ||
-                                Looper.myLooper() != Looper.getMainLooper()
-                        )
-                            return
-                        try {
-                            action.run(p)
-                        } catch (t: Throwable) {
-                            failed = true
-                            error = t.javaClass.getSimpleName()
-                            uninstall()
-                            setDiagnostic("error:" + t.javaClass.getSimpleName())
-                            HookEntry.log("RECENTS_LIVE_DISABLED " + t)
-                        }
-                    }
-
                     override fun beforeHookedMethod(p: ModernHook.Param) {
-                        if (!after) run(p)
+                        if (!after) runHook(p) { action.run(p) }
                     }
 
                     override fun afterHookedMethod(p: ModernHook.Param) {
-                        if (after) run(p)
+                        if (after) runHook(p) { action.run(p) }
                     }
                 },
             )
