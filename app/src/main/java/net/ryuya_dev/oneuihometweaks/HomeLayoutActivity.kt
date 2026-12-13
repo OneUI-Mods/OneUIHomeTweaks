@@ -33,7 +33,6 @@ class HomeLayoutActivity : AppCompatActivity() {
     private var status: TextView? = null
 
     public override fun onCreate(saved: Bundle?) {
-        AppUiTheme.apply(this)
         super.onCreate(saved)
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false)
         val root = LinearLayout(this)

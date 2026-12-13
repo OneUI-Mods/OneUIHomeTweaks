@@ -116,7 +116,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(state: Bundle?) {
-        AppUiTheme.apply(this)
         super.onCreate(state)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
@@ -431,7 +430,7 @@ class MainActivity : AppCompatActivity() {
             AppCompatDelegate.setDefaultNightMode(modes[it])
         }
         page.requireViewById<MaterialSwitch>(R.id.dynamic_ui).apply {
-            isChecked = uiPrefs.getBoolean("dynamic", false)
+            isChecked = uiPrefs.getBoolean("dynamic", true)
             setOnCheckedChangeListener { _, on ->
                 uiPrefs.edit { putBoolean("dynamic", on) }
                 recreate()

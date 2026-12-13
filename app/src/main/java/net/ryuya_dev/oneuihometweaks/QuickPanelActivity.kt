@@ -42,7 +42,6 @@ class QuickPanelActivity : AppCompatActivity() {
         }
 
     public override fun onCreate(state: Bundle?) {
-        AppUiTheme.apply(this)
         super.onCreate(state)
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false)
         setContentView(R.layout.activity_quick_panel)

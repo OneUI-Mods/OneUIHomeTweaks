@@ -24,7 +24,6 @@ class LicensesActivity : AppCompatActivity() {
     private var scrollPositions = IntArray(2)
 
     public override fun onCreate(saved: Bundle?) {
-        AppUiTheme.apply(this)
         super.onCreate(saved)
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false)
         val root = LinearLayout(this)
