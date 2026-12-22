@@ -4,7 +4,10 @@ import android.os.Build
 import net.ryuya_dev.oneuihometweaks.BackgroundExecutors
 import net.ryuya_dev.oneuihometweaks.BuildConfig
 import net.ryuya_dev.oneuihometweaks.HookEntry
-import org.luckypray.dexkit.DexKitBridge
+import org.jf.dexlib2.dexbacked.DexBackedDexFile
+import org.jf.dexlib2.iface.ClassDef
+import org.jf.dexlib2.iface.instruction.ReferenceInstruction
+import org.jf.dexlib2.iface.reference.StringReference
 import org.luckypray.dexkit.query.enums.StringMatchType
 import org.luckypray.dexkit.result.FieldUsingType
 import java.io.File
@@ -12,10 +15,11 @@ import java.lang.reflect.Modifier
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipFile
 
 /**
- * OneUIHomeTweaks 内の R8 合成クラス・ラムダ・メソッドを機能単位で構造解決する DexKit リゾルバー群。
- * 各機能ごとに独立した DexRuntimeCache ルールで永続キャッシュされる。
+ * OneUIHomeTweaks 内の R8 合成クラス・ラムダ・メソッドを機能単位で構造から特定する。
+ * アプリでは DexRuntimeCache、システムでは SystemServerDexCache に結果を保存する。
  */
 internal object OneUiSyntheticsDexResolvers {
     private const val QS_TILES = "com.android.systemui.samsung.quicksetting.ui.tiles."
@@ -540,7 +544,7 @@ internal object OneUiSyntheticsDexResolvers {
      * 機能: stock-battery-lock-v1 (`system_server`: `/system/framework/services.jar`)。
      *
      * 永続キャッシュヒット時は即座に結果を返し、キャッシュミス時は起動スレッドをブロックせず
-     * バックグラウンドワーカーで DexKit 解析とキャッシュ保存を実行する（初回は安全に null を返す）。
+     * バックグラウンドで dexlib2 による構造確認とキャッシュ保存を行う。
      */
     fun resolveStockBatteryLock(): StockBatteryLockBindings? = resolveStockBatteryLock(
         jar = File("/system/framework/services.jar"),
@@ -597,7 +601,7 @@ internal object OneUiSyntheticsDexResolvers {
                                 )
                         } catch (error: Throwable) {
                             HookEntry.log(
-                                "STOCK_BATTERY_LOCK_DEXKIT_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}",
+                                "STOCK_BATTERY_LOCK_DEX_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}",
                             )
                         } finally {
                             batteryLockWarmupQueued.set(false)
@@ -609,37 +613,48 @@ internal object OneUiSyntheticsDexResolvers {
         }
     }
 
+    /** システムではネイティブライブラリを使わず、従来の照合条件で候補を一意に絞る。 */
     private fun scanStockBatteryLock(jar: File): StockBatteryLockBindings? {
-        DexKitNative.load()
-        return DexKitBridge.create(jar.path).use { bridge ->
-            bridge.setThreadNum(2)
-            val apply = bridge.findMethod {
-                searchPackages("com.android.server")
-                matcher {
-                    declaredClass("com.android.server.BatteryService\$", StringMatchType.StartsWith)
-                    name("PassThroughSettingsObserver", StringMatchType.Contains)
-                    paramCount = 0
-                    returnType = "void"
+        val observers = mutableListOf<String>()
+        val callbacks = mutableListOf<Pair<String, String>>()
+        val dexName = Regex("""classes[0-9]*\.dex""")
+        ZipFile(jar).use { archive ->
+            for (entry in archive.entries()) {
+                if (!dexName.matches(entry.name)) continue
+                val dex = archive.getInputStream(entry).buffered().use { DexBackedDexFile.fromInputStream(null, it) }
+                for (type in dex.classes) {
+                    if (!type.type.startsWith("Lcom/android/server/BatteryService\$")) continue
+                    val className = type.type.removePrefix("L").removeSuffix(";").replace('/', '.')
+                    if (isBatteryObserver(type)) observers += className
+                    for (method in type.methods) {
+                        if ("PassThroughSettingsObserver" in method.name &&
+                            method.parameterTypes.isEmpty() && method.returnType == "V"
+                        ) {
+                            callbacks += className to method.name
+                        }
+                    }
                 }
-            }.singleOrNull() ?: return@use null
-
-            val observer = bridge.findClass {
-                searchPackages("com.android.server")
-                matcher {
-                    className("com.android.server.BatteryService\$", StringMatchType.StartsWith)
-                    superClass = "android.database.ContentObserver"
-                    fields { add { name = "this\$0"; type = "com.android.server.BatteryService" } }
-                    usingStrings("led_indicator_charing", "Led Low Battery Settings = ")
-                }
-            }.singleOrNull() ?: return@use null
-
-            StockBatteryLockBindings(
-                observerClass = observer.name,
-                runnableClass = apply.declaredClassName,
-                applyMethod = apply.name,
-            ).also {
-                HookEntry.log("STOCK_BATTERY_LOCK_DEXKIT_RESOLVED observer=${it.observerClass} runnable=${it.runnableClass}")
             }
         }
+        val observer = observers.singleOrNull() ?: return null
+        val (runnable, method) = callbacks.singleOrNull() ?: return null
+        return StockBatteryLockBindings(observer, runnable, method)
+    }
+
+    private fun isBatteryObserver(type: ClassDef): Boolean {
+        if (type.superclass != "Landroid/database/ContentObserver;") return false
+        if (type.fields.none { it.name == "this\$0" && it.type == "Lcom/android/server/BatteryService;" }) return false
+        var hasIndicator = false
+        var hasSettings = false
+        for (method in type.methods) {
+            val instructions = method.implementation?.instructions ?: continue
+            for (instruction in instructions) {
+                val reference = (instruction as? ReferenceInstruction)?.reference as? StringReference ?: continue
+                if ("led_indicator_charing" in reference.string) hasIndicator = true
+                if ("Led Low Battery Settings = " in reference.string) hasSettings = true
+                if (hasIndicator && hasSettings) return true
+            }
+        }
+        return false
     }
 }

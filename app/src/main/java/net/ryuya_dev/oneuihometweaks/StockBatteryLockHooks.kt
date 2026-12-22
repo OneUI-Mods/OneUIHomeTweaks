@@ -9,7 +9,7 @@ import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.reflect.InvocationTargetException
 
-/** Keeps BZI9's pass-through driver write on the observer thread, outside BatteryService's lock. */
+/** BZI9 のパススルー設定を監視スレッド上で BatteryService のロック解放後に書き込む。 */
 internal object StockBatteryLockHooks {
     fun install(loader: ClassLoader) {
         if (Build.VERSION.SDK_INT != 37 || !HookCompatibility.matchesClockBuild(37, Build.DISPLAY)) return
@@ -17,15 +17,15 @@ internal object StockBatteryLockHooks {
         try {
             // キャッシュヒット時のみ即座にフックを登録し、ミス時はバックグラウンド解析へ逃がして安全にスキップする。
             // ハードコードされた BatteryService$16 / $27 等への無条件フォールバックは行わない。
-            val dex = OneUiSyntheticsDexResolvers.resolveStockBatteryLock()
-            if (dex == null) {
-                HookEntry.log("STOCK_BATTERY_LOCK_SKIPPED reason=dexkit_unresolved_or_warming")
+            val bindings = OneUiSyntheticsDexResolvers.resolveStockBatteryLock()
+            if (bindings == null) {
+                HookEntry.log("STOCK_BATTERY_LOCK_SKIPPED reason=bindings_unresolved_or_warming")
                 return
             }
             val battery = DexSymbols.findClass("com.android.server.BatteryService", false, loader)
-            val observer = DexSymbols.findClass(dex.observerClass, false, loader)
-            val runnable = DexSymbols.findClass(dex.runnableClass, false, loader)
-            val applySetting = runnable.compatibleDeclaredMethod(dex.applyMethod)
+            val observer = DexSymbols.findClass(bindings.observerClass, false, loader)
+            val runnable = DexSymbols.findClass(bindings.runnableClass, false, loader)
+            val applySetting = runnable.compatibleDeclaredMethod(bindings.applyMethod)
             val write = battery.compatibleDeclaredMethod("setPassThrough", Boolean::class.javaPrimitiveType)
                 .apply { isAccessible = true }
             val owner = observer.compatibleDeclaredField("this\$0").apply { isAccessible = true }

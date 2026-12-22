@@ -1,17 +1,23 @@
 package net.ryuya_dev.oneuihometweaks
 
 import android.util.Log
-import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
-import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
+import dev.ryuya.xposedkit.AutoDeoptSession
+import dev.ryuya.xposedkit.InlineDeoptimizer
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
+import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
+import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.reflect.Executable
+import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 
-/** Project-local adapter for API 102's interceptor chain. */
+/** API 102 のフック登録と世代ごとの最適化解除をまとめる。 */
 object ModernHook {
     @Volatile private var module: XposedModule? = null
+    @Volatile private var systemServer = false
     @Volatile private var launcherScope: SystemUiHookScope? = null
+    @Volatile private var deoptSession: AutoDeoptSession? = null
+    private val hookedClasses = ThreadLocal<MutableSet<Class<*>>>()
 
     internal fun trackLauncherHooks(scope: SystemUiHookScope) { launcherScope = scope }
 
@@ -19,11 +25,58 @@ object ModernHook {
     private val systemUiDeoptimized = ConcurrentHashMap.newKeySet<Executable>()
 
     @JvmStatic
-    fun attach(value: XposedModule) {
+    @JvmOverloads
+    fun attach(value: XposedModule, systemServer: Boolean = false) {
         check(value.apiVersion >= XposedInterface.API_102) { "Xposed API 102 is required" }
+        this.systemServer = systemServer
         module = value
+        // ヒープ解放用ライブラリにも必要な APK の位置だけを設定する。ここでは読み込まない。
         net.ryuya_dev.oneuihometweaks.compat.DexKitNative.configure(value.moduleApplicationInfo)
     }
+
+    @Synchronized
+    internal fun beginDeoptSession(loader: ClassLoader, feature: String): AutoDeoptSession {
+        check(!systemServer) { "system_server では第1層のみ使用できます" }
+        retireDeoptSession()
+        val module = requireModule()
+        return AutoDeoptSession(
+            module = module,
+            loader = loader,
+            moduleInfo = module.moduleApplicationInfo,
+            moduleVersion = BuildConfig.VERSION_CODE,
+            feature = feature,
+            logTag = "OneUIHomeTweaks",
+        ).also { deoptSession = it }
+    }
+
+    @Synchronized
+    internal fun retireDeoptSession() {
+        deoptSession?.retire()
+        deoptSession = null
+    }
+
+    /** 世代切り替え後に古いスコープが閉じても、新しい解析を中断しない。 */
+    @Synchronized
+    internal fun retireDeoptSession(session: AutoDeoptSession) {
+        if (deoptSession === session) retireDeoptSession()
+    }
+
+    /** このスレッドで登録に成功した宣言クラスを、入れ子の登録処理ごとに収集する。 */
+    internal fun collectHookedClasses(register: () -> Unit): Set<Class<*>> {
+        val previous = hookedClasses.get()
+        val classes = linkedSetOf<Class<*>>()
+        hookedClasses.set(classes)
+        try {
+            register()
+            return classes
+        } finally {
+            if (previous == null) hookedClasses.remove() else hookedClasses.set(previous)
+        }
+    }
+
+    /** 第1層はリフレクションだけを使い、呼び出し元の解析を開始しない。 */
+    internal fun deoptimizeClassesLayer1(vararg classes: Class<*>): Int =
+        InlineDeoptimizer.deoptimizeClasses(requireModule(), *classes, attempted = systemUiDeoptimized)
 
     @JvmStatic fun apiVersion(): Int = requireModule().apiVersion
 
@@ -89,6 +142,8 @@ object ModernHook {
                 else SystemUiHookScopes.dispatch(scope, { chain.proceed() }) { around.run(chain) }
             }
         val registered = Handle { handle.unhook() }
+        hookedClasses.get()?.add(executable.declaringClass)
+        if (executable is Method) deoptSession?.record(executable)
         return scope?.track(registered) ?: registered
     }
 
@@ -122,11 +177,16 @@ object ModernHook {
 
     @JvmStatic
     fun deoptimize(executable: Executable): Boolean {
-        if (SystemUiHookScopes.bound() == null) return requireModule().deoptimize(executable)
+        val session = deoptSession
+        if (session == null && SystemUiHookScopes.bound() == null) return requireModule().deoptimize(executable)
         if (executable in systemUiDeoptimized) return true
-        return requireModule().deoptimize(executable).also {
-            if (it) systemUiDeoptimized.add(executable)
+        val success = if (session != null) {
+            session.deoptimizeSync(listOf(executable)) > 0
+        } else {
+            requireModule().deoptimize(executable)
         }
+        if (success) systemUiDeoptimized.add(executable)
+        return success
     }
 
     @JvmStatic

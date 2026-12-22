@@ -9,7 +9,7 @@ import android.os.SystemClock
 import net.ryuya_dev.oneuihometweaks.compat.DexRuntimeCache
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 
-/** Owns the wallpaper preview in its host process. */
+/** 壁紙プレビューのホストプロセスでフックの世代を管理する。 */
 internal object AuxiliaryHostRuntime {
     const val PREVIEW = "com.samsung.android.app.dressroom"
     private val main = Handler(Looper.getMainLooper())
@@ -39,6 +39,8 @@ internal object AuxiliaryHostRuntime {
         try {
             check(app.packageName == PREVIEW)
             if (Build.VERSION.SDK_INT < 36) error("Wallpaper preview requires Android 16")
+            val session = ModernHook.beginDeoptSession(classLoader, "preview")
+            scope.onRetire { ModernHook.retireDeoptSession(session) }
             val preview = PreviewHooks()
             scope.onRetire(preview::close)
             if (BuildConfig.PREVIEW_HOST_RELEASE && app.packageName == Application.getProcessName()) {
@@ -51,8 +53,9 @@ internal object AuxiliaryHostRuntime {
             if (previousState.isNotEmpty()) preview.reconnect(previousState)
             currentState = preview::currentState
             readyToRetire = preview::readyForHotReload
+            session.scheduleCallGraph(app)
         } catch (error: Throwable) {
-            // Remove partially registered hooks and any observers before a later retry.
+            // 再試行前に登録済みのフックと監視処理をすべて解除する。
             if (!SystemUiHookScopes.tryRetire {}) scope.close()
             throw error
         }

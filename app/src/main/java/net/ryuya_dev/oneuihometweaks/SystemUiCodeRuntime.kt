@@ -8,7 +8,7 @@ import android.os.SystemClock
 import net.ryuya_dev.oneuihometweaks.compat.DexRuntimeCache
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 
-/** Owns one generation of SystemUI hooks. API 102 supplies and loads the next generation. */
+/** API 102 が読み込む SystemUI フックを世代ごとに管理する。 */
 internal object SystemUiCodeRuntime {
     private val main = Handler(Looper.getMainLooper())
     private var host: Application? = null
@@ -35,8 +35,11 @@ internal object SystemUiCodeRuntime {
             HookEntry.log("SYSTEMUI_CODE_LIFECYCLE_ERROR ${it.javaClass.simpleName}: ${it.message}")
         }
         try {
+            val session = ModernHook.beginDeoptSession(loader, "systemui")
+            scope.onRetire { ModernHook.retireDeoptSession(session) }
             SystemUiHookScopes.bind(scope) { SignedSystemUiHooks(clockOnly).install(app, loader) }
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
+            session.scheduleCallGraph(app)
         } catch (error: Throwable) {
             scope.close()
             throw error
@@ -69,7 +72,7 @@ internal object SystemUiCodeRuntime {
                 return@handOff true
             }
             SystemUiHookScopes.tryRetire {
-                // Only the live Android objects and serialized evidence cross class loaders.
+                // 世代間では稼働中の Android オブジェクトと直列化済みの検証結果だけを渡す。
                 save(arrayOf(app, loader, SystemUiLiveObjects.exportState(),
                     DexRuntimeCache.exportProofs(), healthDeadline, clockOnlyGeneration))
             }.also { retired ->

@@ -25,6 +25,7 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.os.SystemClock
+import dev.ryuya.xposedkit.AutoDeoptSession
 import net.ryuya_dev.oneuihometweaks.compat.DexRuntimeCache
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
@@ -49,7 +50,7 @@ import kotlin.jvm.JvmField
 import kotlin.jvm.JvmStatic
 import kotlin.math.log
 
-/* Scoped hosts plus opt-in, disarmed-by-default system_server focus support. No Zygote hooks. */
+/* 対象ホストと明示的に有効化したシステムのフォーカス制御だけを扱い、Zygote はフックしない。 */
 class HookEntry : XposedModule() {
     private var dataSource: Class<*>? = null
     private var launcherLoader: ClassLoader? = null
@@ -94,6 +95,7 @@ class HookEntry : XposedModule() {
     private var systemServer = false
     private val launcherMain = Handler(Looper.getMainLooper())
     private var launcherScope: SystemUiHookScope? = null
+    private var launcherSession: AutoDeoptSession? = null
     private var launcherTransitionsIdle: () -> Boolean = { true }
     private var launcherGraphicsTrim: LauncherGraphicsTrim? = null
     private val recentsThumbnailCache = RecentsThumbnailCacheHooks()
@@ -124,7 +126,8 @@ class HookEntry : XposedModule() {
             detach()
             return
         }
-        ModernHook.attach(this)
+        systemServer = param.isSystemServer()
+        ModernHook.attach(this, systemServer)
         pages.setFreeGridObserver(
             Consumer { view: ViewGroup? ->
                 homeLayout.observe(view!!)
@@ -137,7 +140,6 @@ class HookEntry : XposedModule() {
         diyWidgets.onChanged = diyGrid::widgetPlacementChanged
         iconOverlap.setChanged(Runnable { requestLauncherStatus() })
         processName = param.getProcessName()
-        systemServer = param.isSystemServer()
         HookEntry.log(
             ("MODULE_LOADED build=" +
                 BuildConfig.VERSION_CODE +
@@ -152,8 +154,7 @@ class HookEntry : XposedModule() {
             !Arrays.asList<String?>(*ConfigProvider.HOSTS!!).contains(processName) &&
             !MultiplePictureWallpaperHooks.isTargetProcess(processName)
         ) {
-            // No hook runs here, and onHotReloading would refuse. A detached entry lets the framework
-            // decline a hot reload before it loads another full generation into this process.
+            // 対象外のプロセスでは、新しい世代を読み込む前に再読み込みを断れるよう切り離す。
             HookEntry.log("MODULE_DETACHED process=$processName")
             detach()
         }
@@ -201,6 +202,7 @@ class HookEntry : XposedModule() {
     private fun prepareLauncherScope(): SystemUiHookScope {
         launcherScope?.let { return it }
         val scope = SystemUiHookScope { log("LAUNCHER_HOT_RELOAD_SCOPE $it") }
+        scope.onRetire(::closeLauncher)
         ModernHook.trackLauncherHooks(scope)
         check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
         launcherScope = scope
@@ -322,7 +324,7 @@ class HookEntry : XposedModule() {
         if (BuildConfig.HEAP_DUMP_AFTER_RELOAD) dumpHeapAfterReload(app)
     }
 
-    /** Development builds only: records what still reaches retired generations once they are idle. */
+    /** 開発用ビルドで、終了済みの世代への参照が残っていないかを調べる。 */
     private fun dumpHeapAfterReload(app: Application) {
         val thread = Thread({
             try {
@@ -350,12 +352,15 @@ class HookEntry : XposedModule() {
         }, deadline)
     }
 
+    /** 先行登録したページ用フックと本登録のフックを同じ世代で解析する。 */
+    private fun launcherDeoptSession(loader: ClassLoader): AutoDeoptSession =
+        launcherSession ?: ModernHook.beginDeoptSession(loader, "launcher").also { launcherSession = it }
+
     private fun attachLauncher(target: TargetPackage, app: Application) {
-        // Partial launcher support must still hand off to the next APK.
         context = app
         val scope = prepareLauncherScope()
+        val session = launcherDeoptSession(target.classLoader)
         SystemUiHookScopes.bind(scope) {
-            scope.onRetire(::closeLauncher)
             if (HomeUnlockMotion.usesLauncherOnly() ||
                 (!HookCompatibility.isCurrentSupported() && !isVerifiedAndroid17Target(target.classLoader))
             ) {
@@ -366,7 +371,6 @@ class HookEntry : XposedModule() {
                 }
                 unlockOnly = true
                 initialized = true
-                launcherPackage = target
                 HostStatus.reportFeature(app, null, "LIMITED", detail, BuildConfig.VERSION_CODE)
                 return@bind
             }
@@ -374,7 +378,10 @@ class HookEntry : XposedModule() {
             InteractionRefresh.install(app, target.classLoader, home = true)
             homeLayout.start(app)
             installLauncher(target, app)
-            if (initialized) launcherPackage = target
+        }
+        if (initialized) {
+            launcherPackage = target
+            session.scheduleCallGraph(app)
         }
     }
 
@@ -463,6 +470,8 @@ class HookEntry : XposedModule() {
 
     private fun closeLauncher() {
         launcherRetired = true
+        launcherSession?.let { ModernHook.retireDeoptSession(it) }
+        launcherSession = null
         launcherMain.removeCallbacksAndMessages(null)
         main?.removeCallbacksAndMessages(null)
         launcherWorker?.close()
@@ -511,7 +520,7 @@ class HookEntry : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
-        if (!param.isFirstPackage()) return
+        if (systemServer || !param.isFirstPackage()) return
         handleLoadPackage(
             HookEntry.TargetPackage(
                 param.getPackageName(),
@@ -568,6 +577,7 @@ class HookEntry : XposedModule() {
                             "com.honeyspace.ui.honeypots.workspace.presentation.WorkspaceFastRecyclerView",
                         )
                         DexEvidence.workspaceVerified = true
+                        launcherDeoptSession(p.classLoader)
                         pages.install(p.classLoader)
                         earlyPages = true
                     } catch (t: Throwable) {
@@ -689,9 +699,8 @@ class HookEntry : XposedModule() {
                             prepare()
                         }
                     } else {
-                        // These hosts also read the module's CE-only settings and DexKit cache.
-                        // Before first unlock a failed install would otherwise remain inactive
-                        // until SystemUI is restarted, even after the provider becomes available.
+                        // 設定と DexKit キャッシュが読める初回ロック解除後に登録し、
+                        // 登録失敗で SystemUI の再起動が必要になるのを防ぐ。
                         HostStartupGate.whenUnlocked(app) { prepare() }
                     }
 
@@ -865,7 +874,7 @@ class HookEntry : XposedModule() {
                             val key: String? = param.args[1] as String?
                             if (HookEntry.FONT != key) return
                             if (param.args.size == 3 && param.args[2] as Int != 0) return
-                            // Revalidate the actual consumer, even after obfuscation changes.
+                            // 難読化の変更後も実際の呼び出し元を検証し直す。
                             if (!isSamsungDataSourceRead()) return
                             val s: HomeColorSnapshot? = snapshot
                             val value: Int? =
@@ -1010,7 +1019,7 @@ class HookEntry : XposedModule() {
     }
 
     private fun prepareFreeGridPerformance(app: Application) {
-        // Home Up's plugin loader carries its own live icon cache; hook it once the plugin classes appear.
+        // Home Up 独自のライブアイコンキャッシュは、プラグインのクラスが見つかった時点でフックする。
         pages.setFreeGridClassObserver { workspace -> LauncherLiveIconHooks.installHomeUp(app, workspace) }
         if (!BuildConfig.LAUNCHER_FREE_GRID_SHUTDOWN_RECEIVER_WORKER &&
             !BuildConfig.LAUNCHER_FREE_GRID_INITIAL_PAGE_WORKER
@@ -1081,7 +1090,7 @@ class HookEntry : XposedModule() {
         } catch (t: Throwable) {
             HookEntry.log("FOLDER_UNSUPPORTED " + t)
         }
-        // Samsung's actual WhichChecker and public constants were verified on this device.
+        // Samsung の WhichChecker と公開定数はこの端末で確認済み。
         val wc = DexSymbols.findClass("com.samsung.android.wallpaper.utils.WhichChecker")
         check(
             !(1 != wc.compatibleMethod("getType", Int::class.javaPrimitiveType).invoke(null, 5) ||
@@ -1245,7 +1254,7 @@ class HookEntry : XposedModule() {
                     avoidWidgets = master && widgetPlacementColumn >= 0 && cursor.getInt(widgetPlacementColumn) != 0
                     drawerMode = cursor.getInt(cursor.getColumnIndexOrThrow("drawer"))
                     label = cursor.getInt(cursor.getColumnIndexOrThrow("label"))
-                    // Status bar belongs to the user's separate module; never override it.
+                    // ステータスバーは別モジュールが扱うため上書きしない。
                     status = ColorPolicy.OFF
                 }
             val info = wm!!.getWallpaperInfo()
@@ -1369,7 +1378,7 @@ class HookEntry : XposedModule() {
             "; iconOverlap=" + iconOverlap.diagnostic()
         val state = if (status.active) "ACTIVE" else "OFF"
         val host = context
-        // Diagnostics read view state on main. The provider call runs on the existing worker.
+        // ビューの状態はメインスレッドで読み、プロバイダーの呼び出しは既存のワーカーで行う。
         worker?.post {
             if (failed || launcherRetired) return@post
             val tracing = Trace.isEnabled()
@@ -1418,7 +1427,7 @@ class HookEntry : XposedModule() {
     }
 
     private fun fail(stage: String?, t: Throwable) {
-        // Restore the original reads and let native observers reload their saved values.
+        // 元の読み取り処理に戻し、標準の監視処理で保存値を読み直す。
         failed = true
         HostStatus.report(context, "ERROR", stage + ": " + t.javaClass.getSimpleName())
         if (main != null)

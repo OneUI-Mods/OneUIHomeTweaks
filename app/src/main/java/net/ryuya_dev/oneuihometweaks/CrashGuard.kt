@@ -4,64 +4,28 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Process
 import android.os.SystemClock
-import android.util.AtomicFile
+import dev.ryuya.xposedkit.CrashGuardPolicy
+import dev.ryuya.xposedkit.CrashGuardStorage
 import java.io.File
-import java.io.FileNotFoundException
-import java.io.FileOutputStream
 import java.io.IOException
-import java.util.Properties
-import kotlin.jvm.JvmStatic
-import kotlin.jvm.Synchronized
-import kotlin.math.log
-import kotlin.math.max
 
-/* Host-private persistent startup protection; never touches system partitions. */
-class CrashGuard private constructor(context: Context, fileName: String) {
-    private val file: AtomicFile
-    private val state: Properties = Properties()
-
-    init {
-        file = AtomicFile(File(context.getFilesDir(), fileName))
-    }
-
-    fun blocked(): Boolean {
-        return state.getProperty("blocked", "false").toBoolean()
-    }
+/** ホストごとの起動保護。今回の起動可否と、次回の停止予約を区別する。 */
+class CrashGuard private constructor(
+    private val file: File,
+    private val hostSignature: String,
+    private val resetEpoch: Long,
+    private val isBlocked: Boolean,
+) {
+    fun blocked(): Boolean = isBlocked
 
     @Synchronized
     fun healthy() {
-        if (blocked()) return
-        state.setProperty("healthy", "true")
-        state.setProperty("attempts", "0")
-        try {
-            save()
-        } catch (e: Exception) {
-            HookEntry.log("GUARD_HEALTH_WRITE_ERROR " + e.javaClass.getSimpleName())
-        }
+        if (isBlocked) return
+        val state = CrashGuardPolicy.evaluateHealthy(BuildConfig.VERSION_CODE, hostSignature, resetEpoch)
+        CrashGuardStorage.write(file, state, onWarn = ::warn)
     }
 
-    /**
-     * 非対応判定や初期化スキップでフックを適用せず終了した経路の試行を取り消し、誤カウントを防ぐ。
-     * すでにブロック済みの場合は解除しない。
-     */
-    @Synchronized
-    fun cancelAttempt() {
-        healthy()
-    }
-
-    @Synchronized
-    @Throws(IOException::class)
-    private fun save() {
-        var out: FileOutputStream? = null
-        try {
-            out = file.startWrite()
-            state.store(out, "One UI Home Tweaks startup protection")
-            file.finishWrite(out)
-        } catch (e: IOException) {
-            if (out != null) file.failWrite(out)
-            throw e
-        }
-    }
+    fun cancelAttempt() = healthy()
 
     companion object {
         const val FILE: String = "net.ryuya_dev.oneuihometweaks.guard"
@@ -77,12 +41,11 @@ class CrashGuard private constructor(context: Context, fileName: String) {
         @Throws(Exception::class)
         fun enter(context: Context): CrashGuard = enter(context, context.packageName, FILE)
 
-        internal fun resume(context: Context): CrashGuard = CrashGuard(context, FILE).also { guard ->
-            try {
-                guard.file.openRead().use(guard.state::load)
-            } catch (_: FileNotFoundException) {
-                // リセット直後やガードファイル未作成状態でも例外で落とさず既定状態で継続する。
-            }
+        /** 稼働中の世代から正常確認だけを引き継ぐ。3 回目の試行でも新規起動として扱わない。 */
+        internal fun resume(context: Context): CrashGuard {
+            val file = File(context.filesDir, FILE)
+            val saved = CrashGuardStorage.read(file, onWarn = ::warn)
+            return CrashGuard(file, saved.scopeSignature.substringBefore('|'), saved.resetEpoch, isBlocked = false)
         }
 
         internal fun enterSystemUiAppearanceHelper(context: Context, process: String): CrashGuard {
@@ -91,116 +54,68 @@ class CrashGuard private constructor(context: Context, fileName: String) {
         }
 
         private fun enter(context: Context, processName: String, fileName: String): CrashGuard {
-            val guard = CrashGuard(context, fileName)
-            try {
-                guard.file.openRead().use { `in` ->
-                    guard.state.load(`in`)
-                }
-            } catch (ignored: FileNotFoundException) {}
-            val now = System.currentTimeMillis()
+            val file = File(context.filesDir, fileName)
+            val saved = CrashGuardStorage.read(file, onWarn = ::warn)
+            val resetEpoch = ConfigProvider.guardResetEpoch(context).takeIf { it > 0L } ?: saved.resetEpoch
             val elapsed = SystemClock.elapsedRealtime()
-            val savedModuleVersion = guard.state.getProperty("moduleVersion", "0").toIntOrNull() ?: 0
-            val savedHostVersion = guard.state.getProperty("hostVersion", "0").toLongOrNull() ?: 0L
-            val savedResetEpoch = guard.state.getProperty("resetEpoch", "0").toLongOrNull() ?: 0L
-            val resetEpoch = ConfigProvider.guardResetEpoch(context)
-            val currentHostVersion = runCatching {
+
+            // 未完了の試行だけ署名の末尾に PID と起動時の経過時間を保存し、版の比較前に取り除く。
+            val signatureParts = saved.scopeSignature.split('|')
+            val savedVersion = signatureParts.first().toLongOrNull() ?: 0L
+            val hostVersion = runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
-            }.getOrDefault(0L)
-            val versionChanged =
-                StartupPolicy.shouldResetBlockForVersion(
-                    savedModuleVersion = savedModuleVersion,
-                    currentModuleVersion = BuildConfig.VERSION_CODE,
-                    savedHostVersion = savedHostVersion,
-                    currentHostVersion = currentHostVersion,
-                )
-            val epochReset =
-                StartupPolicy.shouldResetBlockForEpoch(
-                    savedResetEpoch = savedResetEpoch,
-                    currentResetEpoch = resetEpoch,
-                )
-            if (versionChanged || epochReset) {
-                val wasBlocked = guard.state.getProperty("blocked", "false").toBoolean()
-                guard.state.setProperty("blocked", "false")
-                guard.state.remove("blockedSince")
-                guard.state.remove("blockedReason")
-                guard.state.setProperty("attempts", "0")
-                guard.state.setProperty("healthy", "true")
-                if (wasBlocked) {
+            }.getOrNull()?.takeIf { it > 0L } ?: savedVersion
+            val hostSignature = hostVersion.toString()
+            val previousPid = signatureParts.getOrNull(1)?.toIntOrNull()
+            val previousElapsed = signatureParts.getOrNull(2)?.toLongOrNull() ?: 0L
+            val confirmedCrash = previousPid != null && previousElapsed > 0L &&
+                elapsed - previousElapsed in 0L..CrashGuardPolicy.DEFAULT_STRIKE_WINDOW_MS &&
+                lastExit(context, processName, previousPid, saved.lastAttemptAtMs) == StartupPolicy.Exit.CRASH
+            val current = if (previousPid != null && !confirmedCrash) {
+                // 手動再起動、バックグラウンド ANR、終了理由不明、端末再起動では連続回数を引き継がない。
+                CrashGuardPolicy.evaluateHealthy(BuildConfig.VERSION_CODE, hostSignature, resetEpoch)
+            } else {
+                saved.copy(scopeSignature = if (savedVersion > 0L) savedVersion.toString() else hostSignature)
+            }
+            val (allowed, next) = CrashGuardPolicy.evaluateBegin(
+                current, BuildConfig.VERSION_CODE, hostSignature, resetEpoch,
+            )
+            if (saved.disabled && previousPid == null && allowed) {
+                if (saved.resetEpoch != resetEpoch) {
+                    HookEntry.log("GUARD_RESET_BY_USER process=$processName epoch=${saved.resetEpoch}->$resetEpoch")
+                } else {
                     HookEntry.log(
-                        if (epochReset) {
-                            "GUARD_RESET_BY_USER process=$processName epoch=$savedResetEpoch->$resetEpoch"
-                        } else {
-                            "GUARD_RESET_ON_VERSION_CHANGE process=$processName " +
-                                "module=$savedModuleVersion->${BuildConfig.VERSION_CODE} " +
-                                "host=$savedHostVersion->$currentHostVersion"
-                        },
+                        "GUARD_RESET_ON_VERSION_CHANGE process=$processName " +
+                            "module=${saved.moduleVersion}->${BuildConfig.VERSION_CODE} host=$savedVersion->$hostVersion",
                     )
                 }
             }
-            var count = guard.state.getProperty("attempts", "0").toInt()
-            if ("2" != guard.state.getProperty("schema")) count = max(0, count - 1)
-            val previous = guard.state.getProperty("started", "0").toLong()
-            val previousPid = guard.state.getProperty("pid", "0").toInt()
-            val healthy = guard.state.getProperty("healthy", "true").toBoolean()
-            if (!guard.state.getProperty("blocked", "false").toBoolean()) {
-                var lastExit = StartupPolicy.Exit.UNKNOWN
-                // Android が提供する終了理由を確認し、意図的な再起動はクラッシュ回数へ加算しない。
-                try {
-                    val am = context.getSystemService<ActivityManager?>(ActivityManager::class.java)
-                    for (exit in
-                        am?.getHistoricalProcessExitReasons(
-                                context.getPackageName(),
-                                if (previousPid > 0) previousPid else 0,
-                                8,
-                            )
-                            .orEmpty()) {
-                        if (
-                            (processName != exit.getProcessName()) ||
-                                (previousPid > 0 && exit.getPid() != previousPid) ||
-                                exit.getTimestamp() < previous
-                        )
-                            continue
-                        lastExit =
-                            StartupPolicy.classifyExit(
-                                exit.getReason(),
-                                exit.getImportance(),
-                                exit.getDescription(),
-                            )
-                        break
-                    }
-                } catch (ignored: RuntimeException) {
-                    /* 終了履歴取得失敗時は既定フォールバックを維持 */
-                }
-                count =
-                    StartupPolicy.nextCount(
-                        count,
-                        healthy,
-                        guard.state.getProperty("elapsed", "0").toLong(),
-                        elapsed,
-                        lastExit,
-                    )
-                guard.state.setProperty("blocked", (count >= 3).toString())
-                if (count >= 3) {
-                    guard.state.setProperty("blockedSince", now.toString())
-                    guard.state.setProperty("blockedReason", lastExit.name)
-                }
-                guard.state.setProperty("lastExit", lastExit.name)
+            // 停止確定後は PID を残さず、以降の通常終了で保護が解除されるのを防ぐ。
+            val state = if (allowed) {
+                next.copy(scopeSignature = "$hostSignature|${Process.myPid()}|$elapsed")
+            } else {
+                next
             }
-            guard.state.setProperty("schema", "2")
-            guard.state.setProperty("moduleVersion", BuildConfig.VERSION_CODE.toString())
-            if (currentHostVersion > 0L) {
-                guard.state.setProperty("hostVersion", currentHostVersion.toString())
+            if (!CrashGuardStorage.write(file, state, onWarn = ::warn)) {
+                throw IOException("起動保護の状態を保存できません: $file")
             }
-            if (resetEpoch > 0L) {
-                guard.state.setProperty("resetEpoch", resetEpoch.toString())
+            return CrashGuard(file, hostSignature, resetEpoch, isBlocked = !allowed)
+        }
+
+        private fun lastExit(context: Context, processName: String, pid: Int, started: Long): StartupPolicy.Exit {
+            try {
+                val manager = context.getSystemService(ActivityManager::class.java)
+                val exit = manager?.getHistoricalProcessExitReasons(context.packageName, pid, 8)
+                    ?.firstOrNull { it.processName == processName && it.pid == pid && it.timestamp >= started }
+                    ?: return StartupPolicy.Exit.UNKNOWN
+                return StartupPolicy.classifyExit(exit.reason, exit.importance, exit.description)
+            } catch (_: RuntimeException) {
+                return StartupPolicy.Exit.UNKNOWN
             }
-            guard.state.setProperty("attempts", count.toString())
-            guard.state.setProperty("started", now.toString())
-            guard.state.setProperty("elapsed", elapsed.toString())
-            guard.state.setProperty("pid", Process.myPid().toString())
-            guard.state.setProperty("healthy", "false")
-            guard.save()
-            return guard
+        }
+
+        private fun warn(message: String, error: Throwable?) {
+            HookEntry.log("GUARD_IO_ERROR $message ${error?.javaClass?.simpleName}")
         }
     }
 }

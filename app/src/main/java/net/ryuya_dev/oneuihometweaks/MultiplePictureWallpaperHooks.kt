@@ -184,9 +184,11 @@ internal object MultiplePictureWallpaperHooks {
         val scope = SystemUiHookScope { HookEntry.log("MPW_HOOK_SCOPE $it") }
         try {
             scope.onRetire(::clearAllState)
-            SystemUiHookScopes.bind(scope) {
-                installHooks()
+            // 初回も再読み込み時もホストの Context は渡されないため、第1層だけを適用する。
+            val classes = ModernHook.collectHookedClasses {
+                SystemUiHookScopes.bind(scope) { installHooks() }
             }
+            ModernHook.deoptimizeClassesLayer1(*classes.toTypedArray())
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
             started = true
             HookEntry.log("MPW_RESIZE_FIX_READY pid=${Process.myPid()}")

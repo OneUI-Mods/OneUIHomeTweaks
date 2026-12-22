@@ -29,10 +29,10 @@ import kotlin.jvm.JvmField
 import kotlin.jvm.JvmStatic
 import kotlin.math.log
 
-/* Experimental per-process Samsung core-state delivery. No app-process hooks or global setters. */
+/* Samsung のコア状態をプロセス単位で配信する。アプリ側のフックや全体設定の変更は行わない。 */
 @SuppressLint(
     "NewApi",
-) // Discovery is gated to independently reviewed, exact firmware fingerprints.
+) // 検証済みのファームウェアと指紋が一致した場合だけ探索する。
 class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
     private val atm: Any
     private val lock: Any
@@ -224,7 +224,7 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
         getClient = transactionType.compatibleMethod("getClient")
         addItem = transactionType.compatibleMethod("addTransactionItem", item)
         schedule = lifecycle.javaClass.compatibleMethod("scheduleTransaction", transactionType)
-        // Resolve all contracts before accepting any policy change.
+        // ポリシーの変更を受け付ける前に、必要なメソッドとフィールドをすべて解決する。
         core.javaClass.compatibleMethod("getCoreStates", Int::class.javaPrimitiveType)
         root.javaClass.compatibleMethod(
             "anyTaskForId",
@@ -272,14 +272,16 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
     @Throws(Exception::class)
     private fun installActiveHooks() {
         if (installed) return
+        installWithLayer1(::registerActiveHooks)
+    }
+
+    private fun registerActiveHooks() {
         try {
             hooks.add(
                 ModernHook.aroundMethod(
                     schedule,
                     ModernHook.Around { chain: Chain? ->
-                        // Only core-state transactions need WM serialization. Other lifecycle
-                        // traffic stays
-                        // native.
+                        // コア状態を含む処理だけをウィンドウ管理のロックで直列化する。
                         var containsCore: Boolean = false
                         try {
                             for (item in
@@ -445,8 +447,7 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
         val next = RecentsFocusServer.Active(owner, anchor, thread.asBinder(), thread, record, task)
         if (!validForeground(next)) return false
         restore("new gesture")
-        // A failed restoration disarms the backend. Do not install a new owner that would
-        // hide the failure or prevent the previous owner's bounded restoration retries.
+        // 復元失敗時は新しい所有者を受け付けず、以前の所有者による復元の再試行を妨げない。
         if (broken || armedMode == 0) return false
         next.died = DeathRecipient {
             handler.post(
@@ -463,7 +464,7 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
             next.process.linkToDeath(next.died!!, 0)
             policy.begin(owner, target, armedMode)
             active = next
-            // One-shot failsafe for a lost lifecycle signal, not a polling loop.
+            // ライフサイクル通知が届かない場合に備え、一度だけ実行する。
             next.timeout = Runnable {
                 synchronized(lock) {
                     if (active == next) restore("ten minute lease limit")
@@ -495,7 +496,7 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
         val window = RecentsFocusServer.get(display, "mCurrentFocus")
         if (window == null) return false
         val record = RecentsFocusServer.get(window, "mActivityRecord")
-        if (record === owned.record) return true // Arming during the outgoing gesture.
+        if (record === owned.record) return true // 離脱ジェスチャー中に有効化した場合。
 
         if (record == null) return false
         val component: ComponentName? =
@@ -603,7 +604,7 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
             if (current != null) return current.handOff(save)
             val loader = installedLoader
             if (loader != null) return SystemUiHookScopes.tryRetireIf {
-                // A first discovery may have initialized a session before the lock was acquired.
+                // ロック取得前に初回探索によってセッションが作成された可能性がある。
                 if (instance != null ||
                     (BuildConfig.STOCK_WIDGET_BROADCAST_WORKER && StockWidgetBroadcastHooks.hasPending())
                 ) false
@@ -625,6 +626,18 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
             recovery = null
         }
 
+        /** システムでは登録した宣言クラスと、その直下の Handler 派生クラスだけを同期処理する。 */
+        private fun installWithLayer1(register: () -> Unit) {
+            val owners = ModernHook.collectHookedClasses(register)
+            val targets = owners.toMutableSet()
+            for (owner in owners) {
+                // 一部の内部クラスを解決できなくても、宣言クラス自体は対象に残す。
+                runCatching { owner.declaredClasses }.getOrNull()
+                    ?.filterTo(targets) { Handler::class.java.isAssignableFrom(it) }
+            }
+            ModernHook.deoptimizeClassesLayer1(*targets.toTypedArray())
+        }
+
         fun install(loader: ClassLoader, previous: Array<*> = emptyArray<Any>()): Boolean {
             val sdk = Build.VERSION.SDK_INT
             val fingerprint = Build.FINGERPRINT
@@ -634,29 +647,31 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
             val scope = SystemUiHookScope { HookEntry.log("RECENTS_FOCUS_SCOPE $it") }
             try {
                 SystemUiHookScopes.bind(scope) {
-                    StockLauncherActivityRetention.install(loader)
-                    if (StockLauncherActivityRetention.available) {
-                        StockLauncherActivityRetention.policy = StockLauncherActivityRetention.Policy(
-                            previous.getOrNull(5) == true,
-                            previous.getOrNull(6) == true,
-                        )
-                    }
-                    val atm = previous.getOrNull(1)
-                    if (atm != null) {
-                        val backend = RecentsFocusServer(atm, loader)
-                        backend.armedMode = previous[2] as Int
-                        backend.broken = previous[3] as Boolean
-                        backend.state = previous[4] as String
-                        if (backend.armedMode != 0 && !backend.broken) backend.installActiveHooks()
-                        instance = backend
-                    }
-                    installDispatch(loader)
-                    StockSnapshotCacheTrim.install(loader, atm)
-                    SystemServerGraphicsTrim.install(atm)
-                    if (reviewedStock) {
-                        if (BuildConfig.STOCK_BATTERY_PASS_THROUGH_LOCK) StockBatteryLockHooks.install(loader)
-                        if (BuildConfig.STOCK_WIDGET_SIZE_SAVE_BATCH) StockWidgetSaveHooks.install(loader)
-                        if (BuildConfig.STOCK_WIDGET_BROADCAST_WORKER) StockWidgetBroadcastHooks.install(loader)
+                    installWithLayer1 {
+                        StockLauncherActivityRetention.install(loader)
+                        if (StockLauncherActivityRetention.available) {
+                            StockLauncherActivityRetention.policy = StockLauncherActivityRetention.Policy(
+                                previous.getOrNull(5) == true,
+                                previous.getOrNull(6) == true,
+                            )
+                        }
+                        val atm = previous.getOrNull(1)
+                        if (atm != null) {
+                            val backend = RecentsFocusServer(atm, loader)
+                            backend.armedMode = previous[2] as Int
+                            backend.broken = previous[3] as Boolean
+                            backend.state = previous[4] as String
+                            if (backend.armedMode != 0 && !backend.broken) backend.installActiveHooks()
+                            instance = backend
+                        }
+                        installDispatch(loader)
+                        StockSnapshotCacheTrim.install(loader, atm)
+                        SystemServerGraphicsTrim.install(atm)
+                        if (reviewedStock) {
+                            if (BuildConfig.STOCK_BATTERY_PASS_THROUGH_LOCK) StockBatteryLockHooks.install(loader)
+                            if (BuildConfig.STOCK_WIDGET_SIZE_SAVE_BATCH) StockWidgetSaveHooks.install(loader)
+                            if (BuildConfig.STOCK_WIDGET_BROADCAST_WORKER) StockWidgetBroadcastHooks.install(loader)
+                        }
                     }
                 }
                 check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
@@ -721,7 +736,7 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
             }
         }
 
-        @JvmStatic /* true: module app; false: Launcher. No root/shell/arbitrary app caller is accepted. */
+        @JvmStatic /* モジュールなら真、ランチャーなら偽を返す。その他の呼び出し元は拒否する。 */
         @Throws(Exception::class)
         private fun requireUid(context: Context, uid: Int, appOnly: Boolean): Boolean {
             val identity = Binder.clearCallingIdentity()
