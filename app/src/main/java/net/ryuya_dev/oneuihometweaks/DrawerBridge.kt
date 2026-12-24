@@ -3,12 +3,13 @@ package net.ryuya_dev.oneuihometweaks
 import android.graphics.Color
 import android.view.View
 import android.view.View.OnAttachStateChangeListener
+import dev.ryuya.xposedkit.snapshotKeys
+import dev.ryuya.xposedkit.snapshotPairs
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleName
 import java.lang.reflect.Method
 import java.lang.ref.WeakReference
-import java.util.ArrayList
 import java.util.WeakHashMap
 import kotlin.jvm.JvmField
 import kotlin.math.log
@@ -62,7 +63,7 @@ class DrawerBridge {
     }
 
     internal fun stateForReload(): Array<WeakReference<View>> =
-        views.keys.filterNotNull().map { WeakReference(it) }.toTypedArray()
+        views.snapshotKeys().filterNotNull().map { WeakReference(it) }.toTypedArray()
 
     internal fun reconnect(state: Any?) {
         for (value in (state as? Array<*>).orEmpty()) {
@@ -72,7 +73,7 @@ class DrawerBridge {
 
     internal fun closeForReload() {
         active = false
-        for ((view, saved) in views.toList()) {
+        for ((view, saved) in views.snapshotPairs()) {
             if (view == null) continue
             view.removeOnAttachStateChangeListener(attachment)
             if (saved?.applied != null) runCatching {
@@ -85,7 +86,7 @@ class DrawerBridge {
     fun setMode(mode: Int, active: Boolean) {
         this.mode = mode
         this.active = active
-        for (view in ArrayList<View?>(views.keys)) apply(view!!)
+        for (view in views.snapshotKeys()) if (view != null) apply(view)
     }
 
     private fun drawer(view: View): Boolean {

@@ -13,6 +13,8 @@ import android.provider.Settings.Secure
 import android.view.Display
 import android.view.WindowInsets.Type
 import android.view.WindowInsetsController
+import dev.ryuya.xposedkit.snapshotPairs
+import dev.ryuya.xposedkit.snapshotValues
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.Boolean as JavaBoolean
 import java.lang.ref.WeakReference
@@ -206,9 +208,9 @@ class RecentsBar {
     }
 
     private fun refresh() {
-        for (s in ArrayList<RecentsBar.State?>(states.values)) {
-            val a = s!!.activity.get()
-            if (a != null && !a.isDestroyed()) apply(a)
+        for (state in states.snapshotValues()) {
+            val activity = state?.activity?.get() ?: continue
+            if (!activity.isDestroyed) apply(activity)
         }
     }
 
@@ -233,20 +235,13 @@ class RecentsBar {
             if (controller == null) return
             var state = states.get(controller)
             if (state == null) {
-                // PhoneWindow exposes a PendingInsetsController before attachment. Its requested
-                // mask is
-                // replayed into a new real controller. Keep the pre-override state across that
-                // handoff;
-                // otherwise our own hidden mask would be mistaken for the original native
-                // preference.
-                val entries = states.entries.iterator()
-                while (entries.hasNext()) {
-                    val entry = entries.next()
-                    if (entry.value!!.activity.get() === a) {
-                        state = entry.value
-                        entries.remove()
-                        break
-                    }
+                // ウィンドウ接続時に仮のコントローラーから非表示の要求も引き継がれるため、
+                // 変更前の状態を同じアクティビティの新しいコントローラーに移す。
+                for ((existingController, existingState) in states.snapshotPairs()) {
+                    if (existingController == null || existingState?.activity?.get() !== a) continue
+                    state = existingState
+                    states.remove(existingController)
+                    break
                 }
                 if (state != null) states.put(controller, state)
             }
@@ -292,12 +287,10 @@ class RecentsBar {
                 } catch (ignored: Throwable) {}
             }
             hooks.clear()
-            for (entry in
-                ArrayList<MutableMap.MutableEntry<WindowInsetsController?, RecentsBar.State?>?>(
-                    states.entries,
-                )) {
+            for ((controller, state) in states.snapshotPairs()) {
+                if (controller == null || state == null) continue
                 try {
-                    restore(entry!!.key!!, entry!!.value!!)
+                    restore(controller, state)
                 } catch (ignored: Throwable) {}
             }
             HookEntry.log("RECENTS_BAR_DISABLED " + error)

@@ -4,13 +4,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.SeekBar
+import dev.ryuya.xposedkit.snapshotPairs
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleName
 import java.lang.reflect.Field
 import java.lang.reflect.Method
-import java.util.ArrayList
 import java.util.WeakHashMap
 import kotlin.jvm.JvmRecord
 import kotlin.math.round
@@ -160,10 +160,10 @@ class QuickPanelAndroid16(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
         if (refreshing) return
         refreshing = true
         try {
-            for (entry in
-                ArrayList<MutableMap.MutableEntry<Any?, QuickPanelAndroid16.Contract?>?>(
-                    bars.entries
-                )) entry!!.value!!.update!!.invoke(entry!!.key)
+            for ((bar, contract) in bars.snapshotPairs()) {
+                if (bar == null || contract == null) continue
+                contract.update?.invoke(bar)
+            }
         } catch (error: ReflectiveOperationException) {
             throw IllegalStateException(error)
         } finally {
@@ -172,10 +172,10 @@ class QuickPanelAndroid16(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
     }
 
     override fun close() {
-        for (entry in
-            ArrayList<MutableMap.MutableEntry<View?, FloatArray?>?>(originalScales.entries)) {
-            entry!!.key!!.setScaleX(entry!!.value!![0])
-            entry!!.key!!.setScaleY(entry!!.value!![1])
+        for ((view, scale) in originalScales.snapshotPairs()) {
+            if (view == null || scale == null) continue
+            view.scaleX = scale[0]
+            view.scaleY = scale[1]
         }
         originalScales.clear()
         refresh()

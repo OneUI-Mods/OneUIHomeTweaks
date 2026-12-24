@@ -23,6 +23,8 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import dev.ryuya.xposedkit.snapshotElements
+import dev.ryuya.xposedkit.snapshotValues
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
@@ -55,7 +57,7 @@ class HomeLayoutGuard {
     private val main: Handler = Handler(Looper.getMainLooper())
     private val pending: MutableMap<Any?, HomeLayoutGuard.Pending?> =
         WeakHashMap<Any?, HomeLayoutGuard.Pending?>()
-    private val layouts: MutableSet<ViewGroup?>? =
+    private val layouts: MutableSet<ViewGroup?> =
         Collections.newSetFromMap<ViewGroup?>(WeakHashMap<ViewGroup?, Boolean?>())
     private val handles: MutableList<ModernHook.Handle?> = ArrayList<ModernHook.Handle?>()
     private val journal: ArrayDeque<String?> = ArrayDeque<String?>()
@@ -137,10 +139,11 @@ class HomeLayoutGuard {
             if (!observed.update(workspace)) return
             collectLayouts(workspace)
 
-            for (layout in ArrayList<ViewGroup?>(layouts)) {
-                val vm = call(layout!!, "getViewModel")
-                if (JavaBoolean.TRUE == call(vm!!, "isPreview")) continue
-                observeRepository(vm!!)
+            for (layout in layouts.snapshotElements()) {
+                if (layout == null) continue
+                val vm = call(layout, "getViewModel") ?: continue
+                if (JavaBoolean.TRUE == call(vm, "isPreview")) continue
+                observeRepository(vm)
             }
         } catch (error: Throwable) {
             disableRepair(error)
@@ -152,7 +155,7 @@ class HomeLayoutGuard {
             view.javaClass.compatibleName() ==
                 "com.honeyspace.ui.honeypots.freegrid.presentation.FreeGridCellLayout"
         ) {
-            layouts!!.add(view)
+            layouts.add(view)
             return
         }
         for (i in 0 until view.getChildCount()) run {
@@ -233,7 +236,7 @@ class HomeLayoutGuard {
                     layout,
                     object : ModernHook.Callback() {
                         override fun afterHookedMethod(p: ModernHook.Param) {
-                            if (!p.hasThrowable()) layouts!!.add(p.thisObject as ViewGroup?)
+                            if (!p.hasThrowable()) (p.thisObject as? ViewGroup)?.let { layouts.add(it) }
                         }
                     },
                 ),
@@ -659,19 +662,21 @@ class HomeLayoutGuard {
 
     private fun activity(activity: Activity, event: String?) {
         val name = activity.javaClass.compatibleName()
-        if ("resumed" == event) resumedActivities!!.add(activity)
-        else if ("paused" == event || "destroyed" == event) resumedActivities!!.remove(activity)
+        if ("resumed" == event) resumedActivities?.add(activity)
+        else if ("paused" == event || "destroyed" == event) resumedActivities?.remove(activity)
         launcherResumed = false
         recentsResumed = false
-        for (resumed in resumedActivities!!) {
-            val resumedName = resumed!!.javaClass.compatibleName()
+        for (resumed in resumedActivities?.snapshotElements().orEmpty()) {
+            if (resumed == null) continue
+            val resumedName = resumed.javaClass.compatibleName()
             if ((app!!.getPackageName() + ".Launcher") == resumedName) launcherResumed = true
             if ("com.android.quickstep.RecentsActivity" == resumedName) recentsResumed = true
         }
         if (launcherResumed && !recentsResumed) {
-            for (state in ArrayList<HomeLayoutGuard.Pending?>(pending.values)) {
+            for (state in pending.snapshotValues()) {
+                if (state == null) continue
                 try {
-                    state!!.request()
+                    state.request()
                 } catch (error: Throwable) {
                     disableRepair(error)
                 }
@@ -819,44 +824,30 @@ class HomeLayoutGuard {
 
     @Throws(ReflectiveOperationException::class)
     private fun focusedHome(vm: Any?): Boolean {
-        for (layout in ArrayList<ViewGroup?>(layouts)) if (
-            layout!!.isAttachedToWindow() &&
-                call(layout, "getViewModel") === vm &&
-                layout!!.hasWindowFocus()
-        )
-            return true
+        for (layout in layouts.snapshotElements()) {
+            if (layout == null || !layout.isAttachedToWindow) continue
+            if (call(layout, "getViewModel") === vm && layout.hasWindowFocus()) return true
+        }
         return false
     }
 
     @Throws(ReflectiveOperationException::class)
     private fun measuredSizes(vm: Any?): String? {
         val result = StringBuilder()
-        for (layout in ArrayList<ViewGroup?>(layouts)) if (
-            layout!!.isAttachedToWindow() && call(layout, "getViewModel") === vm
-        )
-            result.append(layout!!.getWidth()).append('x').append(layout!!.getHeight()).append(';')
+        for (layout in layouts.snapshotElements()) {
+            if (layout == null || !layout.isAttachedToWindow || call(layout, "getViewModel") !== vm) continue
+            result.append(layout.width).append('x').append(layout.height).append(';')
+        }
         return result.toString()
     }
 
     @Throws(ReflectiveOperationException::class)
     private fun measuredGeometryValid(vm: Any?, expected: Point): Boolean {
         var found: Boolean = false
-        for (layout in ArrayList<ViewGroup?>(layouts)) {
-            if (
-                !layout!!.isAttachedToWindow() ||
-                    call(layout, "getViewModel") !== vm
-            )
-                continue
-            if (layout!!.getWidth() == 0 || layout!!.getHeight() == 0) continue
-            if (
-                !HomeLayoutPolicy.sameBounds(
-                    expected.x,
-                    expected.y,
-                    layout!!.getWidth(),
-                    layout!!.getHeight(),
-                )
-            )
-                return false
+        for (layout in layouts.snapshotElements()) {
+            if (layout == null || !layout.isAttachedToWindow || call(layout, "getViewModel") !== vm) continue
+            if (layout.width == 0 || layout.height == 0) continue
+            if (!HomeLayoutPolicy.sameBounds(expected.x, expected.y, layout.width, layout.height)) return false
             found = true
         }
         return found

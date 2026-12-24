@@ -1,9 +1,10 @@
 package net.ryuya_dev.oneuihometweaks
 
+import dev.ryuya.xposedkit.snapshotKeys
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
-/** Retains only weak references to stock objects across code updates. */
+/** コード更新をまたいで保持する標準オブジェクトへの参照は弱参照に限る。 */
 internal object SystemUiLiveObjects {
     private val groups = HashMap<String, WeakHashMap<Any, Unit>>()
     private val latest = HashMap<String, WeakReference<Any>>()
@@ -12,7 +13,7 @@ internal object SystemUiLiveObjects {
         groups.getOrPut(group) { WeakHashMap() }[value] = Unit
     }
 
-    @Synchronized fun snapshot(group: String): List<Any> = groups[group]?.keys?.toList().orEmpty()
+    @Synchronized fun snapshot(group: String): List<Any> = groups[group]?.snapshotKeys().orEmpty()
 
     @Synchronized fun remember(slot: String, value: Any) {
         latest[slot] = WeakReference(value)
@@ -23,7 +24,7 @@ internal object SystemUiLiveObjects {
     @Synchronized
     fun exportState(): Array<Any> = buildList<Any> {
         for ((name, members) in groups) {
-            for (member in members.keys) add(arrayOf(name, false, WeakReference(member)))
+            for (member in members.snapshotKeys()) add(arrayOf(name, false, WeakReference(member)))
         }
         for ((name, reference) in latest) add(arrayOf(name, true, reference))
     }.toTypedArray()

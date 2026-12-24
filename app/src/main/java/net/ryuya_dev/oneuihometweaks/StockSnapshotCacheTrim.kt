@@ -1,6 +1,7 @@
 package net.ryuya_dev.oneuihometweaks
 
 import android.os.Build
+import dev.ryuya.xposedkit.snapshotPairs
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.WeakHashMap
@@ -150,7 +151,7 @@ internal object StockSnapshotCacheTrim {
 
     private fun trimTracked() {
         val trim = trimCallback ?: return
-        val caches = synchronized(tracked) { tracked.entries.map { it.key to it.value } }
+        val caches = synchronized(tracked) { tracked.snapshotPairs() }
         for ((cache, isActivityCache) in caches) {
             runCatching { trim(cache, isActivityCache) }
         }

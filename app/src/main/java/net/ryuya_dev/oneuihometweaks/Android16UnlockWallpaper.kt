@@ -4,12 +4,13 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.view.animation.Interpolator
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Adjusts a stock wallpaper animation already selected by One UI 8's unlock route. */
-internal class Android16UnlockWallpaper private constructor(type: Class<*>) {
-    private val start = type.getDeclaredMethod("startWallpaperAnimation", Boolean::class.javaPrimitiveType)
+/** One UI 8 のロック解除処理が選択した標準の壁紙アニメーションを調整する。 */
+internal class Android16UnlockWallpaper internal constructor(type: Class<*>) {
+    private val start = resolveStartMethod(type)
     private val opened = type.field("isOpen", Boolean::class.javaPrimitiveType!!)
     private val ended = type.field("ended", Boolean::class.javaPrimitiveType!!)
     private val running = type.field("runningAnim", ValueAnimator::class.java)
@@ -19,17 +20,13 @@ internal class Android16UnlockWallpaper private constructor(type: Class<*>) {
     private val interpolator = type.field("finalInterpolator", Interpolator::class.java, writable = true)
     private val active = AtomicInteger()
 
-    init {
-        check(start.returnType == Void.TYPE && !Modifier.isStatic(start.modifiers))
-    }
-
     fun idle() = active.get() == 0
 
     private fun install(enabled: () -> Boolean) {
         check(ModernHook.deoptimize(start))
         ModernHook.aroundMethod(start) { chain ->
             val owner = chain.thisObject
-            if (owner == null || chain.args.firstOrNull() != true || !enabled() ||
+            if (owner == null || !shouldTuneStart(start, chain.args) || !enabled() ||
                 !ValueAnimator.areAnimatorsEnabled()
             ) return@aroundMethod chain.proceed()
 
@@ -61,7 +58,7 @@ internal class Android16UnlockWallpaper private constructor(type: Class<*>) {
             return invokeStock()
         } finally {
             try {
-                // A new stock request may have replaced these fields while starting the animator.
+                // 開始処理中に別の要求が設定を書き換えた場合は、その設定を維持する。
                 if (interpolator.get(owner) === curve) {
                     if (from.getFloat(owner) == startScale) from.setFloat(owner, originalStart)
                     if (duration.getLong(owner) == time) duration.setLong(owner, originalDuration)
@@ -90,6 +87,28 @@ internal class Android16UnlockWallpaper private constructor(type: Class<*>) {
         }
 
     companion object {
+        /** One UI 8.5 の引数付きメソッドがない場合だけ、8.0 の引数なしメソッドを探す。 */
+        internal fun resolveStartMethod(type: Class<*>): Method {
+            val method = try {
+                type.getDeclaredMethod("startWallpaperAnimation", Boolean::class.javaPrimitiveType)
+            } catch (_: NoSuchMethodException) {
+                type.getDeclaredMethod("startWallpaperAnimation")
+            }
+            check(method.returnType == Void.TYPE && !Modifier.isStatic(method.modifiers))
+            return method
+        }
+
+        internal fun shouldTuneStart(method: Method, args: Array<out Any?>): Boolean =
+            shouldTuneStart(method, args.asList())
+
+        // フックから渡される引数リストをそのまま使う。引数なし版では tune 内で対象の状態を判定する。
+        private fun shouldTuneStart(method: Method, args: List<*>): Boolean =
+            when (method.parameterCount) {
+                1 -> args.firstOrNull() == true
+                0 -> true
+                else -> false
+            }
+
         fun install(loader: ClassLoader, enabled: () -> Boolean): Android16UnlockWallpaper? = runCatching {
             val type = Class.forName("com.honeyspace.transition.anim.WallpaperAnimator", false, loader)
             check(type.classLoader === loader)

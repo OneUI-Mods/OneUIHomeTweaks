@@ -1,5 +1,6 @@
 package net.ryuya_dev.oneuihometweaks
 
+import dev.ryuya.xposedkit.snapshotPairs
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -145,7 +146,7 @@ internal class RecentsThumbnailCacheHooks {
     }
 
     private fun applyAll() {
-        val snapshot = synchronized(tracked) { tracked.entries.map { it.key to it.value } }
+        val snapshot = synchronized(tracked) { tracked.snapshotPairs() }
         for ((instance, limits) in snapshot) {
             applyTo(instance, limits)
         }
@@ -188,7 +189,7 @@ internal class RecentsThumbnailCacheHooks {
     }
 
     private fun restoreAllAndClear() {
-        val snapshot = synchronized(tracked) { tracked.entries.map { it.key to it.value } }
+        val snapshot = synchronized(tracked) { tracked.snapshotPairs() }
         val resize = resizeMethod
         val main = mainField
         val carousel = carouselField

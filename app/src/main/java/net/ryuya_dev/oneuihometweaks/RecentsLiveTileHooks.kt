@@ -26,6 +26,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets.Type
+import dev.ryuya.xposedkit.snapshotValues
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
@@ -61,10 +62,14 @@ class RecentsLiveTileHooks {
     fun setFocusMode(mode: Int) {
         val next = RecentsFocusPolicy.mode(mode)
         if (focusMode != next) {
-            for (owner in ArrayList<RecentsFocusClient.Lease?>(focusOwners.values)) focus.end(owner)
-            focusOwners.clear()
+            endFocusLeases()
             focusMode = next
         }
+    }
+
+    private fun endFocusLeases() {
+        for (owner in focusOwners.snapshotValues()) if (owner != null) focus.end(owner)
+        focusOwners.clear()
     }
 
     private val sessions: MutableMap<Any?, RecentsLiveTileHooks.Session?> =
@@ -158,9 +163,7 @@ class RecentsLiveTileHooks {
                 if (
                     recentsType != null &&
                         !recentsType!!.isInstance(a) &&
-                        sessions.values.stream().anyMatch { s: RecentsLiveTileHooks.Session? ->
-                            s!!.held
-                        }
+                        sessions.snapshotValues().any { it?.held == true }
                 )
                     release("other activity resumed")
             }
@@ -594,19 +597,15 @@ class RecentsLiveTileHooks {
                 taskMessage,
                 false,
                 RecentsLiveTileHooks.Action { p: ModernHook.Param? ->
-                    val message: Message? = p!!.args[0] as Message?
-                    val obj = message?.obj as? RunningTaskInfo
-                    if (
-                        message!!.what != movedToFront ||
-                            (obj == null) ||
-                            movedDisplay.getInt(obj) != 0
-                    )
-                        return@Action
-                    for (s in ArrayList<RecentsLiveTileHooks.Session?>(sessions.values)) {
+                    val message = p?.args?.get(0) as? Message ?: return@Action
+                    val obj = message.obj as? RunningTaskInfo ?: return@Action
+                    if (message.what != movedToFront || movedDisplay.getInt(obj) != 0) return@Action
+                    for (s in sessions.snapshotValues()) {
+                        if (s == null) continue
                         val activity: Activity? = foregroundRecents
                         if (
-                            s!!.held &&
-                                message!!.getWhen() >= s!!.heldAt &&
+                            s.held &&
+                                message.getWhen() >= s.heldAt &&
                                 activity != null &&
                                 obj.taskId != activity.getTaskId()
                         ) {
@@ -620,45 +619,35 @@ class RecentsLiveTileHooks {
                 input,
                 false,
                 RecentsLiveTileHooks.Action { p: ModernHook.Param? ->
-                    val key = p!!.args[0] as? KeyEvent
-                    if (key == null || key.getKeyCode() != KeyEvent.KEYCODE_BACK) return@Action
-                    for (s in ArrayList<RecentsLiveTileHooks.Session?>(sessions.values)) {
+                    if (p == null) return@Action
+                    val key = p.args[0] as? KeyEvent ?: return@Action
+                    if (key.keyCode != KeyEvent.KEYCODE_BACK) return@Action
+                    for (s in sessions.snapshotValues()) {
+                        if (s == null) continue
+                        val root = s.boundRoot ?: continue
                         val activity: Activity? = foregroundRecents
                         if (
-                            !s!!.held ||
-                                inputProxy!!.get(s!!.manager()) !== p!!.thisObject ||
+                            !s.held ||
+                                inputProxy!!.get(s.manager()) !== p.thisObject ||
                                 activity == null ||
-                                activity.getWindow().getDecorView() !== s!!.boundRoot
+                                activity.getWindow().getDecorView() !== root
                         )
                             continue
-                        p!!.setResult(true)
+                        p.setResult(true)
                         if (key.getAction() == KeyEvent.ACTION_UP && !key.isCanceled()) {
-                            s!!
-                                .boundRoot!!
-                                .post(
-                                    Runnable {
-                                        if (
-                                            sessions.get(s!!.manager()) != s ||
-                                                foregroundRecents !== activity
-                                        )
-                                            return@Runnable
-                                        surface!!.clearAndRunOnCommitted(
-                                            Runnable {
-                                                if (
-                                                    sessions.get(s!!.manager()) != s ||
-                                                        foregroundRecents !== activity
-                                                )
-                                                    return@Runnable
-                                                release("back key")
-                                                try {
-                                                    back.invoke(activity)
-                                                } catch (error: Throwable) {
-                                                    HookEntry.log("RECENTS_LIVE_BACK_ERROR " + error)
-                                                }
-                                            }
-                                        )
+                            root.post {
+                                if (sessions[s.manager()] != s || foregroundRecents !== activity) return@post
+                                surface!!.clearAndRunOnCommitted {
+                                    if (sessions[s.manager()] != s || foregroundRecents !== activity)
+                                        return@clearAndRunOnCommitted
+                                    release("back key")
+                                    try {
+                                        back.invoke(activity)
+                                    } catch (error: Throwable) {
+                                        HookEntry.log("RECENTS_LIVE_BACK_ERROR " + error)
                                     }
-                                )
+                                }
+                            }
                         }
                         break
                     }
@@ -686,20 +675,13 @@ class RecentsLiveTileHooks {
                         override fun beforeHookedMethod(p: ModernHook.Param) {
                             if (!enabled || failed || Looper.myLooper() != Looper.getMainLooper())
                                 return
-                            val v: View? = p.thisObject as View?
-                            for (ss in
-                                ArrayList<RecentsLiveTileHooks.Session?>(sessions.values)) if (
-                                ss!!.held && v!!.getRootView() === ss!!.boundRoot
-                            ) {
+                            val v = p.thisObject as? View ?: return
+                            for (ss in sessions.snapshotValues()) {
+                                if (ss == null || !ss.held || v.rootView !== ss.boundRoot) continue
                                 try {
-                                    val original: MotionEvent? = p.args[0] as MotionEvent?
-                                    var copy = RecentsLocalMotion.rebase(v!!, original!!)
-                                    val navigation =
-                                        navigation(
-                                            ss!!,
-                                            v!!,
-                                            if (copy == null) original else copy!!,
-                                        )
+                                    val original = p.args[0] as MotionEvent
+                                    var copy = RecentsLocalMotion.rebase(v, original)
+                                    val navigation = navigation(ss, v, copy ?: original)
                                     if (navigation!!.cancelChild) {
                                         if (copy == null) copy = MotionEvent.obtain(original)
                                         copy.setAction(MotionEvent.ACTION_CANCEL)
@@ -786,16 +768,15 @@ class RecentsLiveTileHooks {
                                     BuildConfig.RECENTS_LIVE_TRACE &&
                                         copy.getActionMasked() == MotionEvent.ACTION_UP
                                 ) {
-                                    val view: View? = p.thisObject as View?
-                                    for (ss in
-                                        ArrayList<RecentsLiveTileHooks.Session?>(
-                                            sessions.values
-                                        )) if (ss!!.held && view!!.getRootView() === ss!!.boundRoot)
-                                        view!!.postDelayed(
+                                    val view = p.thisObject as? View
+                                    for (ss in sessions.snapshotValues()) {
+                                        if (view == null || ss == null || !ss.held || view.rootView !== ss.boundRoot)
+                                            continue
+                                        view.postDelayed(
                                             Runnable {
-                                                if (sessions.get(ss!!.manager()) == ss)
+                                                if (sessions.get(ss.manager()) == ss)
                                                     try {
-                                                        inspect(ss!!)
+                                                        inspect(ss)
                                                     } catch (error: Throwable) {
                                                         HookEntry.log(
                                                             "RECENTS_LIVE_INSPECT_ERROR " + error
@@ -804,6 +785,7 @@ class RecentsLiveTileHooks {
                                             },
                                             750,
                                         )
+                                    }
                                 }
                                 copy.recycle()
                             }
@@ -959,7 +941,7 @@ class RecentsLiveTileHooks {
                             if (isRecentsScrolling(view)) return
                             val root = view.getRootView() ?: return
                             val activeSession =
-                                ArrayList<RecentsLiveTileHooks.Session?>(sessions.values)
+                                sessions.snapshotValues()
                                     .firstOrNull { ss ->
                                         ss != null && ss.held && ss.boundRoot === root
                                     } ?: return
@@ -1040,16 +1022,12 @@ class RecentsLiveTileHooks {
                     focus.end(focusOwners.remove(p!!.thisObject))
                 },
             )
-            // Home Up's gesture page can relaunch the task before any animation-finish callback.
-            // Restore only our focus leases before its coroutine dispatches the native task launch.
+            // Home Up のジェスチャー画面はアニメーション終了前にタスクを再起動することがある。
+            // 標準のタスク起動処理に入る前に、ここで確保したフォーカスだけを解放する。
             hook(
                 gestureLaunch,
                 false,
-                RecentsLiveTileHooks.Action { p: ModernHook.Param? ->
-                    for (owner in ArrayList<RecentsFocusClient.Lease?>(focusOwners.values)) focus
-                        .end(owner)
-                    focusOwners.clear()
-                },
+                RecentsLiveTileHooks.Action { endFocusLeases() },
             )
             hook(
                 request,
@@ -1242,9 +1220,8 @@ class RecentsLiveTileHooks {
         val target: View? = targetView.invoke(info) as View?
         if (target == null) return
         val root = target.getRootView()
-        for (s in ArrayList<RecentsLiveTileHooks.Session?>(sessions.values)) if (
-            s!!.held && s!!.boundRoot != null && root === s!!.boundRoot
-        ) {
+        for (s in sessions.snapshotValues()) {
+            if (s == null || !s.held || s.boundRoot == null || root !== s.boundRoot) continue
             release(reason)
             return
         }
@@ -1316,9 +1293,8 @@ class RecentsLiveTileHooks {
     private fun releaseActivity(a: Activity, reason: String?) {
         if (a.getWindow() == null) return
         val root = a.getWindow().getDecorView()
-        for (s in ArrayList<RecentsLiveTileHooks.Session?>(sessions.values)) if (
-            s!!.held && s!!.boundRoot === root
-        ) {
+        for (s in sessions.snapshotValues()) {
+            if (s == null || !s.held || s.boundRoot !== root) continue
             release(reason)
             return
         }
@@ -1776,18 +1752,20 @@ class RecentsLiveTileHooks {
             setDiagnostic(if (enabled) "ready" else "off")
             return
         }
-        for (owner in ArrayList<RecentsFocusClient.Lease?>(focusOwners.values)) focus.end(owner)
-        focusOwners.clear()
+        endFocusLeases()
         releasing = true
         activePreserveSession = null
         HomeFolderBridgeBlur.clear("release_${reason ?: "unknown"}")
         if (surface != null) surface!!.clear()
         try {
-            for (s in ArrayList<RecentsLiveTileHooks.Session?>(sessions.values)) try {
-                setHold!!.invoke(s!!.gesture(), s!!.originalHold())
-                finish!!.invoke(s!!.manager())
-            } catch (t: Throwable) {
-                HookEntry.log("RECENTS_LIVE_RELEASE_ERROR " + t)
+            for (s in sessions.snapshotValues()) {
+                if (s == null) continue
+                try {
+                    setHold!!.invoke(s.gesture(), s.originalHold())
+                    finish!!.invoke(s.manager())
+                } catch (t: Throwable) {
+                    HookEntry.log("RECENTS_LIVE_RELEASE_ERROR " + t)
+                }
             }
             sessions.clear()
             gestures.clear()

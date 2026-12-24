@@ -33,6 +33,7 @@ import android.view.ViewTreeObserver.OnWindowFocusChangeListener
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
+import dev.ryuya.xposedkit.snapshotKeys
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleField
@@ -522,15 +523,15 @@ class HomeLabelBridge {
         if (!usable(home.get())) return
         var count: Int = 0
         try {
-            for (view in ArrayList<TextView?>(saved.keys)) {
+            for (view in saved.snapshotKeys()) {
+                if (view == null) continue
                 val original = saved.get(view)
                 if (original == null || !original.pending) continue
                 if (getColor!!.invoke(view) == original.applied)
                     setColor!!.invoke(view, original.original)
                 original.applied = null
                 original.pending = false
-                // Retain this entry to prevent hide/retry loops when capture never becomes
-                // available.
+                // 画像を取得できないときに非表示と再試行を繰り返さないよう、登録は残す。
                 count++
             }
             initialFallbacks += count
@@ -648,14 +649,11 @@ class HomeLabelBridge {
             for (target in labels) {
                 if (target.finder) finderBackground(target.view.get(), target)
             }
-            // Offscreen pages retain their last color. Restoring native white while sliding a page
-            // out
-            // produced a visible white flash when it came back. Restore only on reparenting or
-            // disable.
-            for (view in ArrayList<TextView?>(saved.keys)) if (
-                view!!.getParent() != null && !homeIcon(view) && !finder(view)
-            )
-                restore(view!!)
+            // ページを戻したときの白いちらつきを防ぐため、画面外では直前の色を維持する。
+            // 標準色に戻すのは親が変わったときと機能を無効にしたときに限る。
+            for (view in saved.snapshotKeys()) {
+                if (view != null && view.parent != null && !homeIcon(view) && !finder(view)) restore(view)
+            }
             if (targets.isEmpty()) {
                 update("waiting")
                 return
@@ -1287,7 +1285,7 @@ class HomeLabelBridge {
     }
 
     private fun restore() {
-        for (view in ArrayList<TextView?>(saved.keys)) restore(view!!)
+        for (view in saved.snapshotKeys()) if (view != null) restore(view)
     }
 
     private fun disable(t: Throwable) {

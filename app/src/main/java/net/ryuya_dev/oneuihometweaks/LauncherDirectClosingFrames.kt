@@ -8,6 +8,7 @@ import android.view.Choreographer
 import android.view.SurfaceControl
 import android.view.View
 import androidx.annotation.RequiresApi
+import dev.ryuya.xposedkit.snapshotValues
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
@@ -243,7 +244,8 @@ internal class LauncherDirectClosingFrames(loader: ClassLoader, private val main
     }
 
     fun idleForHotReload(): Boolean =
-        current == null && draining == null && outstandingDirect.values.none { it.get()?.blocksStock() == true }
+        current == null && draining == null &&
+            outstandingDirect.snapshotValues().none { it.get()?.blocksStock() == true }
 
     internal class Scope(val window: View, val handoff: Handoff, val ready: Boolean, val delayedVsync: Long,
         val player: Any?, val stockApplier: Any?, val mayOmitStockUpdate: Boolean, val bindOnStockFrame: Boolean,

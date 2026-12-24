@@ -11,6 +11,9 @@ import android.util.Size
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams
+import dev.ryuya.xposedkit.snapshotKeys
+import dev.ryuya.xposedkit.snapshotPairs
+import dev.ryuya.xposedkit.snapshotValues
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
@@ -111,11 +114,10 @@ class DiyGridBridge {
             Collections.newSetFromMap<DiyGridBridge.State?>(
                 IdentityHashMap<DiyGridBridge.State?, Boolean?>(),
             )
-        for (entry in layouts.entries) if (
-            entry.key!!.isAttachedToWindow() && entry.value!!.valid()
-        ) {
-            check(number(entry!!.key!!, "getSelectedItemsCount") == 0) { "Editor selection active" }
-            owners.add(entry.value)
+        for ((layout, state) in layouts.snapshotPairs()) {
+            if (layout == null || state == null || !layout.isAttachedToWindow || !state.valid()) continue
+            check(number(layout, "getSelectedItemsCount") == 0) { "Editor selection active" }
+            owners.add(state)
         }
         check(owners.size == 1) { "Ambiguous home model" }
         val state = checkNotNull(owners.iterator().next()) { "Home grid owner unavailable" }
@@ -239,7 +241,9 @@ class DiyGridBridge {
             false,
             true,
         )
-        for (state in states.values) if (state!!.vm.get() === owner) state!!.dirty = true
+        for (state in states.snapshotValues()) {
+            if (state != null && state.vm.get() === owner) state.dirty = true
+        }
         queueRender()
     }
 
@@ -261,7 +265,7 @@ class DiyGridBridge {
         enabled = false
         main.removeCallbacksAndMessages(null)
         restoreNativeViews()
-        for (layout in layouts.keys.filterNotNull()) layout.removeOnLayoutChangeListener(pageLayoutChanges)
+        for (layout in layouts.snapshotKeys().filterNotNull()) layout.removeOnLayoutChangeListener(pageLayoutChanges)
         layouts.clear()
         states.clear()
     }
@@ -760,6 +764,7 @@ class DiyGridBridge {
                                     getter,
                                     object : ModernHook.Callback() {
                                         override fun afterHookedMethod(p: ModernHook.Param) {
+                                            val item = p.thisObject ?: return
                                             if (
                                                 !ready ||
                                                     !enabled ||
@@ -767,35 +772,15 @@ class DiyGridBridge {
                                                     p.hasThrowable() ||
                                                     !DiyGridBridge.onMain() ||
                                                     projectionDepth == 0 ||
-                                                    !eligible(p.thisObject!!)
+                                                    !eligible(item)
                                             )
                                                 return
                                             try {
-                                                for (state in
-                                                    ArrayList<DiyGridBridge.State?>(
-                                                        states.values,
-                                                    )) {
-                                                    val current: Any? =
-                                                        if (
-                                                            state!!
-                                                                .models
-                                                                .get(
-                                                                    number(p.thisObject!!, "getId"),
-                                                                ) == null
-                                                        )
-                                                            null
-                                                        else
-                                                            state!!
-                                                                .models
-                                                                .get(
-                                                                    number(p.thisObject!!, "getId"),
-                                                                )!!
-                                                                .get()
-                                                    if (
-                                                        current !== p.thisObject || !state!!.valid()
-                                                    )
-                                                        continue
-                                                    val slot = state!!.position(p.thisObject!!)
+                                                for (state in states.snapshotValues()) {
+                                                    if (state == null) continue
+                                                    val current = state.models[number(item, "getId")]?.get()
+                                                    if (current !== item || !state.valid()) continue
+                                                    val slot = state.position(item)
                                                     if (slot != null)
                                                         p.setResult(
                                                             if (coordinate == "getX") slot.x
@@ -896,43 +881,33 @@ class DiyGridBridge {
                 Collections.newSetFromMap<DiyGridBridge.State?>(
                     IdentityHashMap<DiyGridBridge.State?, Boolean?>(),
                 )
-            for (entry in
-                ArrayList<MutableMap.MutableEntry<ViewGroup?, DiyGridBridge.State?>?>(
-                    layouts.entries,
-                )) {
-                val layout = entry!!.key
-                val state = entry!!.value
-                if (!layout!!.isAttachedToWindow()) continue
-                if (captured.add(state)) state!!.capture()
-                if (enabled && !state!!.geometryFitsViewport()) {
+            for ((layout, state) in layouts.snapshotPairs()) {
+                if (layout == null || state == null || !layout.isAttachedToWindow) continue
+                if (captured.add(state)) state.capture()
+                if (enabled && !state.geometryFitsViewport()) {
                     if (layout.width > 0 && layout.height > 0) {
                         invalidGeometry++
                         state.reportGeometryMismatch()
                     }
-                } else state!!.lastRejectedGeometry = ""
-                val use: Boolean = enabled && !failed && state!!.valid()
-                if (use) state!!.plan()
-                for (binding in
-                    ArrayList<MutableMap.MutableEntry<Int?, WeakReference<Any?>?>?>(
-                        state!!.models.entries,
-                    )) {
-                    val model = binding!!.value!!.get()
-                    if (model == null || !eligible(model)) continue
+                } else state.lastRejectedGeometry = ""
+                val use: Boolean = enabled && !failed && state.valid()
+                if (use) state.plan()
+                for ((id, reference) in ArrayList(state.models.entries)) {
+                    val model = reference?.get() ?: continue
+                    if (!eligible(model)) continue
                     val child =
                         call(
-                            layout!!,
+                            layout,
                             "getChildWithId",
                             arrayOf<Class<*>?>(Int::class.javaPrimitiveType),
-                            binding!!.key,
+                            id,
                         )
                     if (child !is View || child.getParent() !== layout) continue
-                    val slot: GridSnapPlan.Slot? = if (use) state!!.position(model, layout, child) else null
+                    val slot: GridSnapPlan.Slot? = if (use) state.position(model, layout, child) else null
                     val point: Point? =
                         if (slot == null) Point(number(model, "getX"), number(model, "getY"))
                         else Point(slot.x, slot.y)
-                    // Use the native params for both visual layout and editing coordinates; never
-                    // translate
-                    // the view alone.
+                    // 表示位置と編集座標が一致するよう、標準のレイアウトパラメーターを更新する。
                     call(
                         child.getLayoutParams(),
                         "setup",
@@ -1098,17 +1073,13 @@ class DiyGridBridge {
                     current.getWidth() <= 0 ||
                     current.getHeight() <= 0
             ) {
-                // RecyclerView may detach the page that supplied the previous bounds. Reuse an
-                // attached page of this same model, never a preview or a different ViewModel.
+                // 以前のページが切り離された場合は、同じモデルで表示中のページだけを再利用する。
                 current = null
-                for (entry in layouts.entries) if (
-                    entry.value == this &&
-                        entry.key!!.isAttachedToWindow() &&
-                        entry.key!!.getWidth() > 0 &&
-                        entry.key!!.getHeight() > 0
-                ) {
-                    current = entry.key
-                    viewport = WeakReference<ViewGroup?>(current)
+                for ((layout, state) in layouts.snapshotPairs()) {
+                    if (layout == null || state !== this || !layout.isAttachedToWindow) continue
+                    if (layout.width <= 0 || layout.height <= 0) continue
+                    current = layout
+                    viewport = WeakReference<ViewGroup?>(layout)
                     break
                 }
             }
@@ -1295,9 +1266,9 @@ class DiyGridBridge {
             val placement = widgetPlacementGuard ?: return slot
             if (!placement.checksGridProjection()) return slot
             val pageId = number(model, "getPageId")
-            val page = knownLayout ?: layouts.entries.firstOrNull { (page, owner) ->
+            val page = knownLayout ?: layouts.snapshotPairs().firstOrNull { (page, owner) ->
                 owner === this && page?.isAttachedToWindow == true && number(page, "getPageId") == pageId
-            }?.key ?: return slot
+            }?.first ?: return slot
             val child = knownChild ?: call(page, "getChildWithId",
                 arrayOf<Class<*>?>(Int::class.javaPrimitiveType), current.id) as? View ?: return slot
             return slot.takeIf {
@@ -1389,24 +1360,17 @@ class DiyGridBridge {
     }
 
     private fun restoreNativeViews() {
-        for (entry in
-            ArrayList<MutableMap.MutableEntry<ViewGroup?, DiyGridBridge.State?>?>(
-                layouts.entries,
-            )) {
-            val layout = entry!!.key
-            for (binding in
-                ArrayList<MutableMap.MutableEntry<Int?, WeakReference<Any?>?>?>(
-                    entry!!.value!!.models.entries,
-                )) {
+        for ((layout, state) in layouts.snapshotPairs()) {
+            if (layout == null || state == null) continue
+            for ((id, reference) in ArrayList(state.models.entries)) {
                 try {
-                    val model = binding!!.value!!.get()
-                    if (model == null) continue
+                    val model = reference?.get() ?: continue
                     val child =
                         call(
-                            layout!!,
+                            layout,
                             "getChildWithId",
                             arrayOf<Class<*>?>(Int::class.javaPrimitiveType),
-                            binding!!.key,
+                            id,
                         )
                     if (child !is View || child.getParent() !== layout) continue
                     val point = Point(number(model, "getX"), number(model, "getY"))

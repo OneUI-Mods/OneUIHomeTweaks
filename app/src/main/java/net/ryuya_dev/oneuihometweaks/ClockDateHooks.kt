@@ -9,6 +9,7 @@ import android.os.Looper
 import android.text.SpannableStringBuilder
 import android.view.View
 import android.widget.TextView
+import dev.ryuya.xposedkit.snapshotKeys
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -105,7 +106,7 @@ class ClockDateHooks {
                 runCatching { app.contentResolver.unregisterContentObserver(observer) }
                 worker?.removeCallbacksAndMessages(null)
                 thread.quitSafely()
-                for (view in clocks.keys.toList()) if (view != null) refreshClock(view, restoring = true)
+                for (view in clocks.snapshotKeys()) if (view != null) refreshClock(view, restoring = true)
             }
             ModernHook.afterGenerationActivation {
                 for (view in SystemUiLiveObjects.snapshot("clock")) if (view is TextView) track(view)
@@ -140,7 +141,7 @@ class ClockDateHooks {
                                 if (on) "ACTIVE" else "OFF",
                                 if (on) "Clock date ready" else "Native clock order",
                             )
-                            for (clock in ArrayList<TextView?>(clocks.keys)) refreshClock(clock!!)
+                            for (clock in clocks.snapshotKeys()) if (clock != null) refreshClock(clock)
                         }
                     )
                 }
@@ -149,7 +150,7 @@ class ClockDateHooks {
                 Runnable {
                     if (failed) return@Runnable
                     enabled = false
-                    for (clock in ArrayList<TextView?>(clocks.keys)) refreshClock(clock!!)
+                    for (clock in clocks.snapshotKeys()) if (clock != null) refreshClock(clock)
                     report("ERROR", "Clock configuration unavailable; native order restored")
                 }
             )
@@ -215,15 +216,16 @@ class ClockDateHooks {
         for (hook in hooks) try {
             hook!!.unhook()
         } catch (ignored: Throwable) {}
-        // Regenerate the native string after unhooking. Never touch the time source or global
-        // settings.
+        // フック解除後に標準の文字列を再生成し、時刻の取得元やシステム設定は変更しない。
         main.post(
             Runnable {
-                for (view in ArrayList<TextView?>(clocks.keys)) try {
-                    val sound = lastSound!!.get(view)
-                    if (view!!.isAttachedToWindow() && sound != null)
-                        notifyTime!!.invoke(view, sound)
-                } catch (ignored: Throwable) {}
+                for (view in clocks.snapshotKeys()) {
+                    if (view == null) continue
+                    try {
+                        val sound = lastSound?.get(view) ?: continue
+                        if (view.isAttachedToWindow) notifyTime?.invoke(view, sound)
+                    } catch (ignored: Throwable) {}
+                }
                 report(
                     if (error is UnsupportedOperationException) "UNSUPPORTED" else "ERROR",
                     "Clock date disabled: " + error.javaClass.getSimpleName(),

@@ -8,6 +8,7 @@ import android.os.Looper
 import android.view.Display
 import android.view.View
 import android.os.SystemClock
+import dev.ryuya.xposedkit.snapshotPairs
 import java.util.WeakHashMap
 import net.ryuya_dev.oneuihometweaks.compat.DexRuntimeCache
 import java.lang.reflect.Modifier
@@ -26,7 +27,9 @@ internal class HomeUnlockMotion {
 
     internal fun idleForHotReload(): Boolean {
         val now = SystemClock.uptimeMillis()
-        pending.values.removeAll { it.expires <= now }
+        for ((view, entry) in pending.snapshotPairs()) {
+            if (entry.expires <= now) pending.remove(view)
+        }
         return active == null && pending.isEmpty() && stockWallpaper?.idle() != false
     }
 

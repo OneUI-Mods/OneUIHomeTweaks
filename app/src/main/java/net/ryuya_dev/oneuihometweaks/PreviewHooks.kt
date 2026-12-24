@@ -27,11 +27,13 @@ import android.view.ViewTreeObserver.OnWindowFocusChangeListener
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import androidx.annotation.RequiresApi
+import dev.ryuya.xposedkit.snapshotKeys
+import dev.ryuya.xposedkit.snapshotPairs
+import dev.ryuya.xposedkit.snapshotValues
 import net.ryuya_dev.oneuihometweaks.compat.DexRuntimeCache
 import java.lang.Boolean as JavaBoolean
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
-import java.util.ArrayList
 import java.util.WeakHashMap
 import kotlin.jvm.JvmField
 import kotlin.jvm.JvmStatic
@@ -59,10 +61,10 @@ class PreviewHooks {
     private var windowService: Any? = null
 
     fun readyForHotReload(): Boolean =
-        !failed && views.values.none { it?.pending == true || it?.mirror != null }
+        !failed && views.snapshotValues().none { it?.pending == true || it?.mirror != null }
 
     fun currentState(): Array<Any> =
-        arrayOf(enabled, views.keys.filterNotNull().map { WeakReference(it) }.toTypedArray())
+        arrayOf(enabled, views.snapshotKeys().filterNotNull().map { WeakReference(it) }.toTypedArray())
 
     fun reconnect(state: Array<*>) {
         enabled = state.getOrNull(0) == true
@@ -86,14 +88,14 @@ class PreviewHooks {
         activityCallbacks?.let { app?.unregisterActivityLifecycleCallbacks(it) }
         worker?.removeCallbacksAndMessages(null)
         workerThread?.quitSafely()
-        for ((view, session) in views.toList()) {
+        for ((view, session) in views.snapshotPairs()) {
             if (view == null) continue
             stop(view)
             val listener = session?.focusListener ?: continue
             session.focusObserver?.get()?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(listener)
             view.viewTreeObserver.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(listener)
         }
-        for (activity in originalFlags.keys.filterNotNull()) restoreFlag(activity)
+        restoreFlags()
         views.clear()
     }
 
@@ -228,10 +230,7 @@ class PreviewHooks {
             override fun onActivityPaused(a: Activity) {}
 
             override fun onActivityDestroyed(a: Activity) {
-                for (v in ArrayList<SurfaceView?>(views.keys)) if (
-                    PreviewHooks.activity(v!!.getContext()) === a
-                )
-                    stop(v!!)
+                stopForActivity(a)
                 restoreFlag(a)
             }
 
@@ -240,10 +239,7 @@ class PreviewHooks {
             override fun onActivityStarted(a: Activity) {}
 
             override fun onActivityStopped(a: Activity) {
-                for (v in ArrayList<SurfaceView?>(views.keys)) if (
-                    PreviewHooks.activity(v!!.getContext()) === a
-                )
-                    stop(v!!)
+                stopForActivity(a)
             }
 
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
@@ -275,10 +271,11 @@ class PreviewHooks {
                     Runnable {
                         if (retired) return@Runnable
                         enabled = next
-                        for (v in ArrayList<SurfaceView?>(views.keys)) if (next) safeStart(v!!)
-                        else stop(v!!)
-                        if (!next)
-                            for (a in ArrayList<Activity?>(originalFlags.keys)) restoreFlag(a!!)
+                        for (view in views.snapshotKeys()) {
+                            if (view == null) continue
+                            if (next) safeStart(view) else stop(view)
+                        }
+                        if (!next) restoreFlags()
                         HostStatus.report(
                             app,
                             if (next) "ACTIVE" else "OFF",
@@ -436,6 +433,12 @@ class PreviewHooks {
             }
     }
 
+    private fun stopForActivity(activity: Activity) {
+        for (view in views.snapshotKeys()) {
+            if (view != null && PreviewHooks.activity(view.context) === activity) stop(view)
+        }
+    }
+
     private fun stop(view: SurfaceView) {
         val s = views.get(view)
         if (s == null) return
@@ -462,6 +465,10 @@ class PreviewHooks {
             }
     }
 
+    private fun restoreFlags() {
+        for (activity in originalFlags.snapshotKeys().filterNotNull()) restoreFlag(activity)
+    }
+
     private fun restoreFlag(a: Activity) {
         val original = originalFlags.remove(a)
         if (JavaBoolean.FALSE == original && !a.isDestroyed())
@@ -471,8 +478,8 @@ class PreviewHooks {
     private fun disable(t: Throwable) {
         failed = true
         enabled = false
-        for (v in ArrayList<SurfaceView?>(views.keys)) stop(v!!)
-        for (a in ArrayList<Activity?>(originalFlags.keys)) restoreFlag(a!!)
+        for (view in views.snapshotKeys()) if (view != null) stop(view)
+        restoreFlags()
         HostStatus.report(app, "ERROR", "Preview: " + t.javaClass.getSimpleName())
         HookEntry.log("PREVIEW_DISABLED " + t)
     }
