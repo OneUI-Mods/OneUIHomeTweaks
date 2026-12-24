@@ -15,7 +15,7 @@ import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicReference
 
-/** Reduces allocations in verified Samsung animations without changing their submission times. */
+/** 検証済みの Samsung アニメーションで描画の送信時刻を変えずにメモリ確保を減らす。 */
 @RequiresApi(37)
 internal object StockSurfaceAnimationHooks {
     private val floatType = Float::class.javaPrimitiveType!!
@@ -112,6 +112,7 @@ internal object StockSurfaceAnimationHooks {
         check(readVsyncId.returnType == Long::class.javaPrimitiveType && setVsync.returnType == transactionType)
 
         val frames = StockFrameTransactions()
+        ModernHook.onGenerationRetired(frames::close)
         ModernHook.aroundMethod(onUpdate) { chain ->
             val owner = frameOwner.get(chain.thisObject)
             val input = chain.args[0] as? RectF
@@ -126,7 +127,7 @@ internal object StockSurfaceAnimationHooks {
                 setVsync.invoke(transaction, vsyncId)
                 map.mapRect(output, input)
                 updateApp.invoke(owner, transaction, output, progress)
-                // Both stock transactions were tagged with this frame and merged before submission.
+                // 純正処理では両方のトランザクションに同じフレームを指定し、送信前に統合していた。
                 if (wallpaper.get(owner) != null) updateWallpaper.invoke(owner, transaction, progress)
             }
             null
@@ -202,7 +203,7 @@ internal class KeyguardScaleFrame {
     }
 }
 
-/** Only synchronous, successfully submitted transactions can return to the single-entry pool. */
+/** 同期的に送信が成功したトランザクションだけを最大一つまで再利用する。 */
 internal class StockFrameTransactions {
     private val spare = AtomicReference<SurfaceControl.Transaction?>()
 

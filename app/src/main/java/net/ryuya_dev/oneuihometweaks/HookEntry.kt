@@ -26,10 +26,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.os.SystemClock
 import dev.ryuya.xposedkit.AutoDeoptSession
+import dev.ryuya.xposedkit.PendingOldHooks
+import dev.ryuya.xposedkit.ProcessGuards
 import net.ryuya_dev.oneuihometweaks.compat.DexRuntimeCache
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleName
+import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
@@ -85,6 +88,7 @@ class HookEntry : XposedModule() {
     private var pendingHomeActivity = WeakReference<Activity>(null)
     private var hostAttached: Boolean = false
     private var earlyPages: Boolean = false
+    private var launcherServicesStarted = false
     private var preparedGuard: CrashGuard? = null
     @Volatile private var failed: Boolean = false
     @Volatile private var failures: Int = 0
@@ -103,7 +107,10 @@ class HookEntry : XposedModule() {
     private var launcherPackage: TargetPackage? = null
     private var launcherActivity = WeakReference<Activity>(null)
     private var healthyDeadline = 0L
-    private var launcherRecovery: Array<*>? = null
+    private val pendingLauncherOldHooks = PendingOldHooks {
+        log("LAUNCHER_OLD_HOOK_UNHOOK_ERROR ${it.javaClass.simpleName}: ${it.message}")
+    }
+    @Volatile private var launcherRecovery: Array<*>? = null
     @Volatile private var launcherRetired = false
     private val refresh: Runnable = Runnable {
         val tracing = Trace.isEnabled()
@@ -178,24 +185,39 @@ class HookEntry : XposedModule() {
     }
 
     override fun onHotReloaded(param: HotReloadedParam) {
-        val state = requireNotNull(param.savedInstanceState as? Array<*>)
-        onModuleLoaded(param)
-        val discardPrevious = { param.oldHookHandles.forEach { it.unhook() } }
+        fun pendingOldHooks() = PendingOldHooks {
+            log("OLD_HOOK_UNHOOK_ERROR ${it.javaClass.simpleName}: ${it.message}")
+        }.apply { track(param.oldHookHandles) }
+
+        val state: Array<*>
+        try {
+            state = requireNotNull(param.savedInstanceState as? Array<*>)
+            onModuleLoaded(param)
+        } catch (error: Throwable) {
+            pendingOldHooks().unhookAll()
+            throw error
+        }
         if (param.isSystemServer()) {
-            RecentsFocusServer.resume(state)
-            discardPrevious()
+            pendingOldHooks().unhookAfter { RecentsFocusServer.resume(state) }
             log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
                 "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
             return
         }
         when (param.processName) {
-            LAUNCHER -> resumeLauncher(state, discardPrevious)
-            "com.android.systemui" -> SystemUiCodeRuntime.resume(state, discardPrevious)
-            AuxiliaryHostRuntime.PREVIEW ->
-                AuxiliaryHostRuntime.resume(state, discardPrevious)
-            MultiplePictureWallpaperHooks.PACKAGE_NAME ->
-                MultiplePictureWallpaperHooks.resume(state, discardPrevious)
-            else -> error("Unsupported hot-update target ${param.processName}")
+            LAUNCHER -> resumeLauncher(state, param.oldHookHandles)
+            "com.android.systemui" -> SystemUiCodeRuntime.resume(state, param.oldHookHandles)
+            AuxiliaryHostRuntime.PREVIEW -> {
+                val pending = pendingOldHooks()
+                pending.unhookAfter { AuxiliaryHostRuntime.resume(state) { pending.unhookAll() } }
+            }
+            MultiplePictureWallpaperHooks.PACKAGE_NAME -> {
+                val pending = pendingOldHooks()
+                pending.unhookAfter { MultiplePictureWallpaperHooks.resume(state) { pending.unhookAll() } }
+            }
+            else -> {
+                pendingOldHooks().unhookAll()
+                error("Unsupported hot-update target ${param.processName}")
+            }
         }
     }
 
@@ -220,6 +242,7 @@ class HookEntry : XposedModule() {
                 else if (!SystemUiHookScopes.tryRetire { save(state) } && !launcherRetired) return@retire false
                 launcherRetired = true
                 launcherRecovery = null
+                pendingLauncherOldHooks.unhookAll()
                 DexSymbols.cancelPendingPreparation()
                 return@retire true
             }
@@ -255,30 +278,47 @@ class HookEntry : XposedModule() {
             }
         }
 
-    private fun resumeLauncher(state: Array<*>, discardPrevious: () -> Unit) {
-        val app = requireNotNull(state.getOrNull(0) as? Application)
-        check(app.packageName == LAUNCHER && HostStartupGate.unlocked(app))
-        check(MainThreadReload.run(launcherMain) {
-            launcherRecovery = state
-            if (HomeUnlockMotion.usesLauncherOnly()) {
-                resumePreparedLauncher(app, state, discardPrevious)
-            } else {
-                DexSymbols.whenDiscovered(app) {
-                    if (launcherRecovery !== state) return@whenDiscovered
-                    try {
-                        resumePreparedLauncher(app, state, discardPrevious)
-                    } catch (error: Exception) {
-                        log("LAUNCHER_HOT_RELOAD_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}")
-                    } catch (error: LinkageError) {
-                        log("LAUNCHER_HOT_RELOAD_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}")
-                    }
+    private fun resumeLauncher(state: Array<*>, oldHookHandles: Collection<XposedInterface.HookHandle>) {
+        pendingLauncherOldHooks.track(oldHookHandles)
+        fun finish() {
+            if (launcherRecovery === state) launcherRecovery = null
+            pendingLauncherOldHooks.unhookAll()
+        }
+        try {
+            val app = requireNotNull(state.getOrNull(0) as? Application)
+            check(app.packageName == LAUNCHER && HostStartupGate.unlocked(app))
+            fun resumePrepared() {
+                try {
+                    resumePreparedLauncher(app, state)
+                } finally {
+                    finish()
                 }
             }
-            true
-        }) { "Launcher main thread was unavailable" }
+            check(MainThreadReload.run(launcherMain) {
+                launcherRecovery = state
+                if (HomeUnlockMotion.usesLauncherOnly()) {
+                    resumePrepared()
+                } else {
+                    DexSymbols.whenDiscovered(app) {
+                        if (launcherRecovery !== state) return@whenDiscovered
+                        try {
+                            resumePrepared()
+                        } catch (error: Exception) {
+                            log("LAUNCHER_HOT_RELOAD_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}")
+                        } catch (error: LinkageError) {
+                            log("LAUNCHER_HOT_RELOAD_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}")
+                        }
+                    }
+                }
+                true
+            }) { "Launcher main thread was unavailable" }
+        } catch (error: Throwable) {
+            finish()
+            throw error
+        }
     }
 
-    private fun resumePreparedLauncher(app: Application, state: Array<*>, discardPrevious: () -> Unit) {
+    private fun resumePreparedLauncher(app: Application, state: Array<*>) {
         val loader = app.classLoader
         DexRuntimeCache.importProofs(state.getOrNull(6))
         if (HomeUnlockMotion.usesLauncherOnly()) {
@@ -317,8 +357,6 @@ class HookEntry : XposedModule() {
             launcherScope = null
             throw error
         }
-        discardPrevious()
-        launcherRecovery = null
         log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
             "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
         if (BuildConfig.HEAP_DUMP_AFTER_RELOAD) dumpHeapAfterReload(app)
@@ -374,9 +412,13 @@ class HookEntry : XposedModule() {
                 HostStatus.reportFeature(app, null, "LIMITED", detail, BuildConfig.VERSION_CODE)
                 return@bind
             }
-            if (BuildConfig.LAUNCHER_PERF_TRACE) LauncherPerformanceTrace.install(target.classLoader)
-            InteractionRefresh.install(app, target.classLoader, home = true)
-            homeLayout.start(app)
+            // 設定の探索待ちで再試行するときも、監視とワーカーは一度だけ登録する。
+            if (!launcherServicesStarted) {
+                if (BuildConfig.LAUNCHER_PERF_TRACE) LauncherPerformanceTrace.install(target.classLoader)
+                InteractionRefresh.install(app, target.classLoader, home = true)
+                homeLayout.start(app)
+                launcherServicesStarted = true
+            }
             installLauncher(target, app)
         }
         if (initialized) {
@@ -470,6 +512,8 @@ class HookEntry : XposedModule() {
 
     private fun closeLauncher() {
         launcherRetired = true
+        launcherRecovery = null
+        pendingLauncherOldHooks.unhookAll()
         launcherSession?.let { ModernHook.retireDeoptSession(it) }
         launcherSession = null
         launcherMain.removeCallbacksAndMessages(null)
@@ -520,7 +564,7 @@ class HookEntry : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
-        if (systemServer || !param.isFirstPackage()) return
+        if (systemServer || !param.isFirstPackage() || ProcessGuards.isIsolatedProcess()) return
         handleLoadPackage(
             HookEntry.TargetPackage(
                 param.getPackageName(),
@@ -598,98 +642,7 @@ class HookEntry : XposedModule() {
                     val prepare: () -> Unit = {
                         DexSymbols.configure(app)
                         val reviewed = HookCompatibility.isCurrentSupported()
-                        val install: () -> Unit = install@{
-                            var activeGuard: CrashGuard? = null
-                            try {
-                                val wholeTarget = reviewed || isVerifiedAndroid17Target(p.classLoader)
-                                val clockOnly = systemUi && (older || !wholeTarget)
-                                if (
-                                    (!wholeTarget && !clockOnly &&
-                                        !(p.packageName == LAUNCHER && HomeUnlockMotion.supportsDevice())) ||
-                                        Process.myUid() / 100000 != 0
-                                ) {
-                                    // beforeHookedMethod で入場済みのガードがあれば誤カウントを防ぐため取り消す。
-                                    preparedGuard?.cancelAttempt()
-                                    preparedGuard = null
-                                    HostStatus.report(
-                                        app,
-                                        "UNSUPPORTED",
-                                        "SDK, user or host contract",
-                                    )
-                                    return@install
-                                }
-                                val guard: CrashGuard =
-                                    preparedGuard?.also { preparedGuard = null } ?: CrashGuard.enter(app)
-                                activeGuard = guard
-                                if (guard.blocked()) {
-                                    HostStatus.report(
-                                        app,
-                                        "CRASH_GUARD",
-                                        "Three confirmed crash starts; clear protection before retrying",
-                                    )
-                                    if ("com.android.systemui" == p.packageName)
-                                        HostStatus.reportFeature(
-                                            app,
-                                            "quick_panel",
-                                            "CRASH_GUARD",
-                                            "Host startup protection is active",
-                                        )
-                                    HookEntry.log("CRASH_GUARD blocked " + p.packageName)
-                                    return@install
-                                }
-                                if (LAUNCHER == p.packageName) {
-                                    attachLauncher(p, app)
-                                    if (initialized) {
-                                        scheduleHealthy(guard, SystemClock.uptimeMillis() + 15_000L)
-                                    } else {
-                                        // 初期化スキップ・非対応でフック未登録のまま終了した経路では誤カウントを防ぐ。
-                                        guard.cancelAttempt()
-                                    }
-                                } else if ("com.android.systemui" == p.packageName) {
-                                    SystemUiCodeRuntime.start(app, p.classLoader, guard, clockOnly = clockOnly)
-                                } else {
-                                    AuxiliaryHostRuntime.start(app, p.classLoader, guard)
-                                }
-                            } catch (pending: DexRuntimeCache.PendingDiscoveryException) {
-                                // 初回キャッシュミス時はバックグラウンド解析完了後にメインスレッドで再試行する。
-                                activeGuard?.cancelAttempt()
-                                HookEntry.log("HOST_DISCOVERY_DEFERRED ${p.packageName} ${pending.message}")
-                                DexRuntimeCache.whenWarmupIdle {
-                                    launcherMain.post {
-                                        if (!launcherRetired && !initialized) {
-                                            runCatching {
-                                                val retryGuard = CrashGuard.enter(app)
-                                                if (!retryGuard.blocked()) {
-                                                    if (LAUNCHER == p.packageName) {
-                                                        attachLauncher(p, app)
-                                                        if (initialized) {
-                                                            scheduleHealthy(retryGuard, SystemClock.uptimeMillis() + 15_000L)
-                                                        } else {
-                                                            retryGuard.cancelAttempt()
-                                                        }
-                                                    } else if ("com.android.systemui" == p.packageName) {
-                                                        SystemUiCodeRuntime.start(app, p.classLoader, retryGuard, clockOnly = systemUi && (older || !(reviewed || isVerifiedAndroid17Target(p.classLoader))))
-                                                    } else {
-                                                        AuxiliaryHostRuntime.start(app, p.classLoader, retryGuard)
-                                                    }
-                                                }
-                                            }.onFailure { retryError ->
-                                                HookEntry.log("HOST_DISCOVERY_RETRY_FAILED ${p.packageName} ${retryError.javaClass.simpleName}")
-                                            }
-                                        }
-                                    }
-                                }
-                            } catch (t: Throwable) {
-                                (activeGuard ?: preparedGuard)?.cancelAttempt()
-                                preparedGuard = null
-                                HostStatus.report(
-                                    app,
-                                    "ERROR",
-                                    t.javaClass.getSimpleName() + ": " + t.message,
-                                )
-                                HookEntry.log("HOST_DISABLED " + t)
-                            }
-                        }
+                        val install = { installHost(p, app, reviewed, older) }
                         if (systemUi) DexSymbols.whenDiscovered(app, install)
                         else DexSymbols.whenPrepared(app, requireProof = !reviewed, action = install)
                     }
@@ -707,6 +660,65 @@ class HookEntry : XposedModule() {
                 }
             },
         )
+    }
+
+    private fun installHost(p: TargetPackage, app: Application, reviewed: Boolean, older: Boolean) {
+        val systemUi = p.packageName == "com.android.systemui"
+        DiscoveryRetryRunner.run<CrashGuard>(
+            shouldStop = { launcherRetired || (LAUNCHER == p.packageName && initialized) },
+            cancelAttempt = { activeGuard ->
+                (activeGuard ?: preparedGuard)?.cancelAttempt()
+                preparedGuard = null
+            },
+            scheduleRetry = { pending, retry ->
+                log("HOST_DISCOVERY_DEFERRED ${p.packageName} ${pending.message}")
+                DexRuntimeCache.whenWarmupIdle { launcherMain.post { retry() } }
+            },
+            onFailure = { attempt, error ->
+                HostStatus.report(app, "ERROR", "${error.javaClass.simpleName}: ${error.message}")
+                if (attempt == 0) log("HOST_DISABLED $error")
+                else log("HOST_DISCOVERY_RETRY_FAILED ${p.packageName} ${error.javaClass.simpleName}")
+            },
+        ) install@{ trackGuard ->
+            val wholeTarget = reviewed || isVerifiedAndroid17Target(p.classLoader)
+            val clockOnly = systemUi && (older || !wholeTarget)
+            if (
+                (!wholeTarget && !clockOnly &&
+                    !(p.packageName == LAUNCHER && HomeUnlockMotion.supportsDevice())) ||
+                    Process.myUid() / 100000 != 0
+            ) {
+                preparedGuard?.cancelAttempt()
+                preparedGuard = null
+                HostStatus.report(app, "UNSUPPORTED", "SDK, user or host contract")
+                return@install
+            }
+            val guard = preparedGuard?.also { preparedGuard = null } ?: CrashGuard.enter(app)
+            trackGuard(guard)
+            if (guard.blocked()) {
+                HostStatus.report(
+                    app,
+                    "CRASH_GUARD",
+                    "Three confirmed crash starts; clear protection before retrying",
+                )
+                if (systemUi) {
+                    HostStatus.reportFeature(app, "quick_panel", "CRASH_GUARD", "Host startup protection is active")
+                }
+                log("CRASH_GUARD blocked ${p.packageName}")
+                return@install
+            }
+            if (LAUNCHER == p.packageName) {
+                attachLauncher(p, app)
+                if (initialized) {
+                    scheduleHealthy(guard, SystemClock.uptimeMillis() + 15_000L)
+                } else {
+                    guard.cancelAttempt()
+                }
+            } else if (systemUi) {
+                SystemUiCodeRuntime.start(app, p.classLoader, guard, clockOnly = clockOnly)
+            } else {
+                AuxiliaryHostRuntime.start(app, p.classLoader, guard)
+            }
+        }
     }
 
     private fun prepareOlderHome(target: TargetPackage, app: Application) {
@@ -1008,6 +1020,9 @@ class HookEntry : XposedModule() {
                     "; modern Xposed API=" +
                     ModernHook.apiVersion())
             )
+        } catch (pending: DexRuntimeCache.PendingDiscoveryException) {
+            // 設定の探索待ちは起動失敗にせず、共通の再試行処理へ戻す。
+            throw pending
         } catch (t: Throwable) {
             for (hook in hooks) {
                 try {

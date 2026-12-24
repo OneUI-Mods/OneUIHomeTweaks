@@ -2,7 +2,6 @@ package net.ryuya_dev.oneuihometweaks
 
 import android.content.ClipData
 import android.content.Context
-import android.content.DialogInterface
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
@@ -26,8 +25,9 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
-/* User controls and an explicit, local-only export for home layout diagnostics. */
+/* ホーム配置の診断設定と、ユーザー操作による端末内への書き出しを扱う。 */
 class HomeLayoutActivity : AppCompatActivity() {
     private val worker: ExecutorService? = Executors.newSingleThreadExecutor()
     private var status: TextView? = null
@@ -83,29 +83,24 @@ class HomeLayoutActivity : AppCompatActivity() {
                 com.google.android.material.R.attr.materialButtonOutlinedStyle,
             )
         clear.setText(R.string.layout_clear)
-        clear.setOnClickListener(
-            android.view.View.OnClickListener { v: View? ->
+        clear.setOnClickListener {
+            runOnUiIfActive {
                 MaterialAlertDialogBuilder(this)
                     .setMessage(R.string.layout_clear_confirm)
                     .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(
-                        android.R.string.ok,
-                        android.content.DialogInterface.OnClickListener { _, w: Int ->
-                            worker!!.execute(
-                                Runnable {
-                                    try {
-                                        HomeLayoutJournal.clear(this)
-                                        runOnUiThread(Runnable { this.refresh() })
-                                    } catch (error: Exception) {
-                                        fail()
-                                    }
-                                }
-                            )
-                        },
-                    )
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        runOnWorker {
+                            try {
+                                HomeLayoutJournal.clear(this)
+                                runOnUiIfActive(::refresh)
+                            } catch (error: Exception) {
+                                fail()
+                            }
+                        }
+                    }
                     .show()
             }
-        )
+        }
         content.addView(clear)
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(
@@ -135,52 +130,65 @@ class HomeLayoutActivity : AppCompatActivity() {
         content.addView(control)
     }
 
+    private fun isActivityInactive(): Boolean = isDestroyed || isFinishing
+
+    private fun runOnWorker(task: () -> Unit) {
+        val executor = worker ?: return
+        if (isActivityInactive() || executor.isShutdown) return
+        try {
+            executor.execute(task)
+        } catch (_: RejectedExecutionException) {
+            // 状態確認と投入の間に onDestroy で終了した場合は処理を破棄する。
+        }
+    }
+
+    private fun runOnUiIfActive(task: () -> Unit) {
+        if (isActivityInactive() || worker?.isShutdown != false) return
+        runOnUiThread {
+            if (isActivityInactive() || worker?.isShutdown != false) return@runOnUiThread
+            task()
+        }
+    }
+
     private fun refresh() {
-        worker!!.execute(
-            Runnable {
-                val bytes = HomeLayoutJournal.bytes(this)
-                runOnUiThread(
-                    Runnable { status!!.setText(getString(R.string.layout_log_size, bytes / 1024)) }
-                )
+        if (isActivityInactive() || worker?.isShutdown != false) return
+        runOnWorker {
+            val bytes = HomeLayoutJournal.bytes(this)
+            runOnUiIfActive {
+                status?.text = getString(R.string.layout_log_size, bytes / 1024)
             }
-        )
+        }
     }
 
     private fun export() {
-        worker!!.execute(
-            Runnable {
-                try {
-                    val file = HomeLayoutJournal.export(this)
-                    val uri =
-                        FileProvider.getUriForFile(this, getPackageName() + ".diagnostics", file)
-                    val share =
-                        Intent(Intent.ACTION_SEND)
-                            .setType("application/x-ndjson")
-                            .putExtra(Intent.EXTRA_STREAM, uri)
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    share.setClipData(ClipData.newRawUri("Home layout diagnostics", uri))
-                    runOnUiThread(
-                        Runnable {
-                            startActivity(
-                                Intent.createChooser(share, getString(R.string.layout_share))
-                            )
-                        }
-                    )
-                } catch (error: Exception) {
-                    fail()
+        runOnWorker {
+            try {
+                val file = HomeLayoutJournal.export(this)
+                val uri = FileProvider.getUriForFile(this, packageName + ".diagnostics", file)
+                val share =
+                    Intent(Intent.ACTION_SEND)
+                        .setType("application/x-ndjson")
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                share.setClipData(ClipData.newRawUri("Home layout diagnostics", uri))
+                runOnUiIfActive {
+                    startActivity(Intent.createChooser(share, getString(R.string.layout_share)))
                 }
+            } catch (error: Exception) {
+                fail()
             }
-        )
+        }
     }
 
     private fun fail() {
-        runOnUiThread(
-            Runnable { Toast.makeText(this, R.string.layout_io_error, Toast.LENGTH_LONG).show() }
-        )
+        runOnUiIfActive {
+            Toast.makeText(this, R.string.layout_io_error, Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onDestroy() {
-        worker!!.shutdown()
+        worker?.shutdown()
+        status = null
         super.onDestroy()
     }
 }

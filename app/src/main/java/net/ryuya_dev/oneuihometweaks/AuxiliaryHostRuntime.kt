@@ -34,7 +34,10 @@ internal object AuxiliaryHostRuntime {
             }
             return
         }
-        if (host != null) return
+        if (host != null) {
+            guard?.cancelAttempt()
+            return
+        }
         val scope = SystemUiHookScope { HookEntry.log("AUXILIARY_HOST_SCOPE $it") }
         try {
             check(app.packageName == PREVIEW)

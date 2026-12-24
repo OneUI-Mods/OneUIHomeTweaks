@@ -7,13 +7,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
-import android.os.UserManager
+import dev.ryuya.xposedkit.UnlockGate
 import java.lang.ref.WeakReference
 
-/** CE settings and module-owned discovery are unavailable before the first unlock. */
+/** 初回ロック解除まで暗号化された設定の読み込みとモジュール側の探索を保留する。 */
 internal object HostStartupGate {
-    fun unlocked(context: Context): Boolean =
-        context.getSystemService(UserManager::class.java)?.isUserUnlocked == true
+    fun unlocked(context: Context): Boolean = UnlockGate.isUnlocked(context)
 
     fun whenUnlocked(app: Application, ready: (Activity?) -> Unit) {
         if (unlocked(app)) {
@@ -47,7 +46,7 @@ internal object HostStartupGate {
         UnlockStartup(
                 isUnlocked = { unlocked(app) },
                 subscribe = { check ->
-                    // The Application's outer context can change after its attach hook returns.
+                    // attach フックの終了後に Application の外側のコンテキストが変わることがある。
                     val receiverContext = app.createDeviceProtectedStorageContext()
                     val receiver =
                         object : BroadcastReceiver() {

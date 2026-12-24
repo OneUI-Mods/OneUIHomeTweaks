@@ -128,7 +128,7 @@ internal object SystemServerGraphicsTrim {
         scheduleAction?.invoke(ACTIVITY_IDLE_DELAY_MS)
     }
 
-    private fun extractContext(atm: Any?): Context? {
+    internal fun extractContext(atm: Any?): Context? {
         if (atm == null) return null
         return runCatching {
             var current: Class<*>? = atm.javaClass
@@ -137,8 +137,9 @@ internal object SystemServerGraphicsTrim {
                     val value = current.getDeclaredField("mContext").apply { isAccessible = true }.get(atm)
                     if (value is Context) return@runCatching value
                 } catch (_: NoSuchFieldException) {
-                    current = current.superclass
+                    // このクラスにフィールドがない場合も親クラスを調べる。
                 }
+                current = current.superclass
             }
             null
         }.getOrNull()
