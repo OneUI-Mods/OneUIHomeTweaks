@@ -34,8 +34,8 @@ android {
         applicationId = "net.ryuya_dev.oneuihometweaks"
         minSdk = 35
         targetSdk = 37
-        versionCode = 425
-        versionName = "0.21.358"
+        versionCode = 426
+        versionName = "0.21.359"
         ndk {
             // Galaxy 実機は 64bit arm64-v8a 専用のため不要 ABI（libdexkit 等）を除外して APK を軽量化
             abiFilters += "arm64-v8a"
