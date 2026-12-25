@@ -21,7 +21,7 @@ object ModernHook {
 
     internal fun trackLauncherHooks(scope: SystemUiHookScope) { launcherScope = scope }
 
-    private fun registrationScope() = SystemUiHookScopes.bound() ?: launcherScope
+    internal fun registrationScope() = SystemUiHookScopes.bound() ?: launcherScope
     private val systemUiDeoptimized = ConcurrentHashMap.newKeySet<Executable>()
 
     @JvmStatic
@@ -214,7 +214,7 @@ object ModernHook {
         private var result: Any? = null
         private var throwable: Throwable? = null
         private var returnEarly = false
-        private val extras = mutableMapOf<String, Any?>()
+        private var extras: MutableMap<String, Any?>? = null
 
         fun hasThrowable(): Boolean = throwable != null
 
@@ -227,10 +227,11 @@ object ModernHook {
         }
 
         fun setObjectExtra(key: String, value: Any?) {
-            extras[key] = value
+            val values = extras ?: mutableMapOf<String, Any?>().also { extras = it }
+            values[key] = value
         }
 
-        fun getObjectExtra(key: String): Any? = extras[key]
+        fun getObjectExtra(key: String): Any? = extras?.get(key)
 
         internal fun proceed(chain: XposedInterface.Chain) {
             if (returnEarly) return

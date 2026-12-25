@@ -14,7 +14,7 @@ import java.util.ArrayList
 import kotlin.concurrent.Volatile
 import kotlin.math.log
 
-/* Configuration and failure boundary shared by independent Android 16 and 17 adapters. */
+/* Android 16 と 17 のアダプターで設定と障害処理を共有する。 */
 class QuickPanelHooks {
     interface Adapter {
         fun refresh()
@@ -103,7 +103,7 @@ class QuickPanelHooks {
                 runCatching { host.unregisterReceiver(unlocked) }
                 worker.removeCallbacksAndMessages(null)
                 thread.quitSafely()
-                routinesDetail?.close()
+                runCatching { routinesDetail?.close() }
                 preview?.dispose()
                 adapter?.close()
             }
@@ -203,6 +203,7 @@ class QuickPanelHooks {
         main.post(
             Runnable {
                 try {
+                    preview?.dispose()
                     if (adapter != null) adapter!!.close()
                 } catch (ignored: Throwable) {}
                 report(

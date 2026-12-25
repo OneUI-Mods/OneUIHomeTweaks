@@ -45,6 +45,20 @@
     <TextView
       style="@style/TweaksNote"
       android:text="@string/home_retention_note" />
+    <TextView
+      android:id="@+id/home_retention_status"
+      android:visibility="gone"
+      android:layout_width="match_parent"
+      android:layout_height="wrap_content"
+      android:layout_marginTop="12dp"
+      android:accessibilityLiveRegion="polite"
+      android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
+      android:textColor="?attr/colorPrimary" />
+  </LinearLayout>
+  <LinearLayout
+    android:id="@+id/snapshot_keep_section"
+    style="@style/TweaksColumn"
+    android:visibility="gone">
     <com.google.android.material.divider.MaterialDivider style="@style/TweaksDivider" />
     <TextView
       android:id="@+id/snapshot_keep_label"
@@ -65,14 +79,5 @@
     <TextView
       style="@style/TweaksNote"
       android:text="@string/snapshot_keep_note" />
-    <TextView
-      android:id="@+id/home_retention_status"
-      android:visibility="gone"
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:layout_marginTop="12dp"
-      android:accessibilityLiveRegion="polite"
-      android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
-      android:textColor="?attr/colorPrimary" />
   </LinearLayout>
 </LinearLayout>

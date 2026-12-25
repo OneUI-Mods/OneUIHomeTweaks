@@ -136,10 +136,16 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
                             false
                         }
                         RecentsFocusWire.KEEP_LAUNCHER_SCREENS -> {
-                            if (data.containsKey(StockSnapshotCacheTrim.KEY)) {
-                                StockSnapshotCacheTrim.keep = data.getInt(StockSnapshotCacheTrim.KEY)
+                            if (StockSnapshotCacheTrim.available && data.containsKey(StockSnapshotCacheTrim.KEY)) {
+                                StockSnapshotCacheTrim.configure(
+                                    data.getInt(StockSnapshotCacheTrim.KEY),
+                                    data.getBoolean(StockSnapshotCacheTrim.ENABLED_KEY, StockSnapshotCacheTrim.policy.enabled),
+                                )
                             }
-                            if (StockLauncherActivityRetention.available) {
+                            if (StockLauncherActivityRetention.available &&
+                                data.containsKey(StockLauncherActivityRetention.HOME_KEY) &&
+                                data.containsKey(StockLauncherActivityRetention.RECENTS_KEY)
+                            ) {
                                 StockLauncherActivityRetention.policy = StockLauncherActivityRetention.Policy(
                                     data.getBoolean(StockLauncherActivityRetention.HOME_KEY, false),
                                     data.getBoolean(StockLauncherActivityRetention.RECENTS_KEY, false),
@@ -184,7 +190,9 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
                 return@tryRetireIf false
             }
             val retention = StockLauncherActivityRetention.policy
-            save(arrayOf(loader, atm, armedMode, broken, state, retention.home, retention.recents))
+            val snapshots = StockSnapshotCacheTrim.policy
+            save(arrayOf(loader, atm, armedMode, broken, state, retention.home, retention.recents,
+                snapshots.keep, snapshots.enabled))
             true
         }
     }
@@ -260,7 +268,11 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
         reply.putString("state", state)
         reply.putBoolean("accepted", accepted)
         reply.putInt("mode", armedMode)
-        reply.putInt(StockSnapshotCacheTrim.KEY, StockSnapshotCacheTrim.keep)
+        if (StockSnapshotCacheTrim.available) {
+            val snapshots = StockSnapshotCacheTrim.policy
+            reply.putInt(StockSnapshotCacheTrim.KEY, snapshots.keep)
+            reply.putBoolean(StockSnapshotCacheTrim.ENABLED_KEY, snapshots.enabled)
+        }
         if (StockLauncherActivityRetention.available) {
             val retention = StockLauncherActivityRetention.policy
             reply.putBoolean(StockLauncherActivityRetention.HOME_KEY, retention.home)
@@ -664,9 +676,14 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
                             if (backend.armedMode != 0 && !backend.broken) backend.installActiveHooks()
                             instance = backend
                         }
+                        SystemServerGraphicsTrim.install()
+                        if (atm != null) SystemServerGraphicsTrim.attach(atm)
                         installDispatch(loader)
-                        StockSnapshotCacheTrim.install(loader, atm)
-                        SystemServerGraphicsTrim.install(atm)
+                        if (BuildConfig.STOCK_SNAPSHOT_CACHE_TRIM) {
+                            val snapshots = StockSnapshotCacheTrim.restored(previous)
+                            StockSnapshotCacheTrim.configure(snapshots.keep, snapshots.enabled)
+                            StockSnapshotCacheTrim.install(loader, atm)
+                        }
                         if (reviewedStock) {
                             if (BuildConfig.STOCK_BATTERY_PASS_THROUGH_LOCK) StockBatteryLockHooks.install(loader)
                             if (BuildConfig.STOCK_WIDGET_SIZE_SAVE_BATCH) StockWidgetSaveHooks.install(loader)
@@ -689,38 +706,39 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
             val type = DexSymbols.findClass("com.android.server.wm.ActivityTaskManagerService", false, loader)
             val transact = type.compatibleDeclaredMethod("onTransact", Int::class.javaPrimitiveType,
                 Parcel::class.java, Parcel::class.java, Int::class.javaPrimitiveType)
-            ModernHook.hookMethod(transact, object : ModernHook.Callback() {
-                override fun beforeHookedMethod(p: ModernHook.Param) {
-                    if (p.args[0] != RecentsFocusWire.DISCOVER) return
-                    val output = p.args[2] as? Parcel
-                    try {
-                        val atm = requireNotNull(p.thisObject)
-                        val context = get(atm, "mContext") as Context
-                        requireRequest(context, output, p.args[3] as Int)
-                        requireUid(context, Binder.getCallingUid(), false)
-                        val data = readRequest(p.args[1] as Parcel)
-                        val operation = data.getInt(RecentsFocusWire.OPERATION, 0)
-                        val taskManager = data.getBoolean(RecentsFocusWire.TASK_MANAGER)
-                        if (operation != 0 && !taskManager)
-                            throw SecurityException("Unsupported focus transport")
-
-                        val backend = synchronized(RecentsFocusServer::class.java) {
-                            instance ?: RecentsFocusServer(atm, loader).also { instance = it }
-                        }
-                        if (taskManager && operation != 0) {
-                            backend.transact(operation, data, requireNotNull(output))
-                        } else {
-                            val response = backend.discover(taskManager)
-                            output!!.writeNoException()
-                            output.writeBundle(response)
-                        }
-                    } catch (error: Throwable) {
-                        output?.writeException(SecurityException("Focus service unavailable"))
-                        HookEntry.log("RECENTS_FOCUS_REQUEST_REJECTED " + error.javaClass.simpleName)
-                    }
-                    p.setResult(true)
+            ModernHook.aroundMethod(transact) { chain ->
+                if (SystemServerGraphicsTrim.needsContext) {
+                    chain.thisObject?.let { SystemServerGraphicsTrim.attach(it) }
                 }
-            })
+                if (chain.getArg(0) != RecentsFocusWire.DISCOVER) return@aroundMethod chain.proceed()
+                val output = chain.getArg(2) as? Parcel
+                try {
+                    val atm = requireNotNull(chain.thisObject)
+                    val context = get(atm, "mContext") as Context
+                    requireRequest(context, output, chain.getArg(3) as Int)
+                    requireUid(context, Binder.getCallingUid(), false)
+                    val data = readRequest(chain.getArg(1) as Parcel)
+                    val operation = data.getInt(RecentsFocusWire.OPERATION, 0)
+                    val taskManager = data.getBoolean(RecentsFocusWire.TASK_MANAGER)
+                    if (operation != 0 && !taskManager)
+                        throw SecurityException("Unsupported focus transport")
+
+                    val backend = synchronized(RecentsFocusServer::class.java) {
+                        instance ?: RecentsFocusServer(atm, loader).also { instance = it }
+                    }
+                    if (taskManager && operation != 0) {
+                        backend.transact(operation, data, requireNotNull(output))
+                    } else {
+                        val response = backend.discover(taskManager)
+                        output!!.writeNoException()
+                        output.writeBundle(response)
+                    }
+                } catch (error: Throwable) {
+                    output?.writeException(SecurityException("Focus service unavailable"))
+                    HookEntry.log("RECENTS_FOCUS_REQUEST_REJECTED " + error.javaClass.simpleName)
+                }
+                true
+            }
         }
 
         private fun requireRequest(context: Context, reply: Parcel?, flags: Int) {

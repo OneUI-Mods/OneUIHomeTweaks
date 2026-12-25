@@ -25,7 +25,7 @@ import java.util.function.Supplier
 import kotlin.concurrent.Volatile
 import kotlin.math.log
 
-/* Local configuration for native Samsung volume dialogs only, never global resources. */
+/* Samsung 標準の音量ダイアログだけに設定を適用し、共通リソースは変更しない。 */
 class VolumeHooks {
     @Volatile private var mode: Int = 0
     @Volatile private var failed: Boolean = false
@@ -68,7 +68,6 @@ class VolumeHooks {
         val sem = DexSymbols.findClass("android.view.SemBlurInfo")
         lightPreset = sem.compatibleField("BLUR_UI_MEDIUM_ULTRA_THIN_LIGHT").getInt(null)
         darkPreset = sem.compatibleField("BLUR_UI_MEDIUM_ULTRA_THIN_DARK").getInt(null)
-        volumeStar.install(app, loader, lightPreset, darkPreset)
         check(lightPreset != darkPreset) { "Ambiguous Samsung blur presets" }
         check(
             !(!Dialog::class.java.isAssignableFrom(window) ||
@@ -77,12 +76,13 @@ class VolumeHooks {
             "Volume window signature changed"
         }
         recreate = panelClass.compatibleDeclaredMethod("recreateVolumePanelForNewConfig")
-        // Confirmed constructor callers must not retain inlined dependency lookups.
+        // 検証済みのコンストラクターで依存先の参照がインライン展開されないようにする。
         for (target in arrayOf<Class<*>?>(window, expanded)) for (constructor in
             target!!.getDeclaredConstructors()) check(ModernHook.deoptimize(constructor)) {
             "Failed to deoptimize volume constructor"
         }
-        DexEvidence.deoptimizeVolumeCalls(app.getApplicationInfo().sourceDir, loader)
+        DexEvidence.deoptimizeVolumeCalls(app.applicationInfo.sourceDir, loader)
+        volumeStar.install(app, loader, lightPreset, darkPreset)
         ModernHook.hookMethod(
             dependency.compatibleDeclaredMethod("get", Class::class.java),
             object : ModernHook.Callback() {
@@ -337,10 +337,7 @@ class VolumeHooks {
                         disable(error)
                         return@Runnable
                     }
-                    // Provider availability is transient before user unlock. Keep the observer
-                    // alive;
-                    // unlock or opening the settings app retries without polling or bypassing
-                    // guards.
+                    // 初回解除前はプロバイダーを利用できない場合がある。監視を継続し、解除時や設定画面を開いたときに再試行する。
                     HostStatus.report(
                         context,
                         "ERROR",

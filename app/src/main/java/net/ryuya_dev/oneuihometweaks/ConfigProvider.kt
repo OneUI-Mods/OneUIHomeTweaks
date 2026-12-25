@@ -17,7 +17,7 @@ import kotlin.jvm.JvmField
 
 class ConfigProvider : ContentProvider() {
     private var focus: RecentsFocusRegistry? = null
-    @Volatile private var quickPanelPreview: IBinder? = null
+    private val quickPanelPreview = PreviewBackend<IBinder>()
 
     override fun onCreate(): Boolean {
         focus = RecentsFocusRegistry(getContext()!!)
@@ -48,7 +48,7 @@ class ConfigProvider : ContentProvider() {
         require(ConfigProvider.URI == uri) { "Unknown URI" }
         val uid = Binder.getCallingUid()
         if (uid == Process.SYSTEM_UID && callingPackage == "com.android.settings") {
-            // Galaxy Settings Tools reads only this preference during migration.
+            // Galaxy Settings Tools は移行時にこの設定だけを参照する。
             val enabled = requireNotNull(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getBoolean("settings_enabled", true)
             return MatrixCursor(arrayOf("settings_enabled"), 1).apply {
@@ -107,8 +107,7 @@ class ConfigProvider : ContentProvider() {
                 if (p.getBoolean("home_enabled", true)) 1 else 0,
                 if (p.getBoolean("systemui_enabled", true)) 1 else 0,
                 if (p.getBoolean("preview_enabled", true)) 1 else 0,
-                0, // Retired orientation option: tell pre-0.11 Launcher hooks to restore native
-                // requests.
+                0, // 廃止した回転設定は旧版（0.11 未満）のホームに標準動作へ戻すよう通知する。
                 if (p.getBoolean("recents_hide_bar", false)) 1 else 0,
                 if (p.getBoolean("clock_date_left", false)) 1 else 0,
                 if (p.getBoolean("diy_icon_grid", false)) 1 else 0,
@@ -145,7 +144,9 @@ class ConfigProvider : ContentProvider() {
             }
             val prefs = requireNotNull(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             return Bundle().apply {
-                putLong(GUARD_RESET_EPOCH, prefs.getLong(GUARD_RESET_EPOCH, 0L))
+                putLong(GUARD_RESET_EPOCH, synchronized(guardResetLock) {
+                    prefs.getLong(GUARD_RESET_EPOCH, 0L)
+                })
             }
         }
         if (method == "glass_export") {
@@ -199,11 +200,12 @@ class ConfigProvider : ContentProvider() {
             }
         }
 
-        if (QuickPanelPreviewIpc.REGISTER == method) {
+        if (method == QuickPanelPreviewIpc.REGISTER || method == QuickPanelPreviewIpc.UNREGISTER) {
             if ("com.android.systemui" != hostCaller()) throw SecurityException("SystemUI only")
             val backend: IBinder? = if (extras == null) null else extras.getBinder("backend")
             requireNotNull(backend) { "Missing preview backend" }
-            quickPanelPreview = backend
+            if (method == QuickPanelPreviewIpc.REGISTER) quickPanelPreview.register(backend)
+            else if (!quickPanelPreview.unregister(backend)) return Bundle.EMPTY
             getContext()!!.getContentResolver().notifyChange(ConfigProvider.STATUS_URI!!, null)
             return Bundle.EMPTY
         }
@@ -211,7 +213,7 @@ class ConfigProvider : ContentProvider() {
             if (Binder.getCallingUid() != Process.myUid())
                 throw SecurityException("Module app only")
             val result = Bundle()
-            result.putBinder("backend", quickPanelPreview)
+            result.putBinder("backend", quickPanelPreview.get())
             return result
         }
         if ("focus_register" == method) {
@@ -289,27 +291,38 @@ class ConfigProvider : ContentProvider() {
         const val GUARD_REMOTE_GROUP: String = "crash_guard_state"
         private val guardResetLock = Any()
 
-        /**
-         * 非 root 環境でもクラッシュ保護を解除できるよう、解除エポックを同期永続化（`commit()`）し、
-         * 併せて `system_server` 向けに Xposed RemotePreferences へも伝播する。
-         */
-        @JvmStatic
-        fun resetCrashGuard(context: Context): Long {
+        private const val SYNCED_EPOCH = "guard_synced_epoch"
+
+        /** 保存に失敗した値は、メモリ上の設定からも取り消して再送対象から外す。 */
+        fun resetCrashGuard(context: Context): Long = synchronized(guardResetLock) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val nextEpoch = synchronized(guardResetLock) {
-                val previous = prefs.getLong(GUARD_RESET_EPOCH, 0L)
-                val next = maxOf(System.currentTimeMillis(), previous + 1L)
-                prefs.edit().putLong(GUARD_RESET_EPOCH, next).commit()
+            val previous = prefs.getLong(GUARD_RESET_EPOCH, 0L)
+            val next = maxOf(System.currentTimeMillis(), previous + 1L)
+            if (runCatching { prefs.edit().putLong(GUARD_RESET_EPOCH, next).commit() }.getOrDefault(false)) {
                 next
+            } else {
+                prefs.edit().putLong(GUARD_RESET_EPOCH, previous).apply()
+                0L
             }
-            context.getSharedPreferences("host_status", Context.MODE_PRIVATE)
-                .edit()
-                .clear()
-                .commit()
-            FrameworkServiceConnection.publishGuardResetEpoch(nextEpoch)
+        }
+
+        /** 同期済みの世代はリモート保存成功後だけ進める。プロセス再起動後も差分が残る。 */
+        internal fun pendingReset(context: Context): Long = synchronized(guardResetLock) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val epoch = prefs.getLong(GUARD_RESET_EPOCH, 0L)
+            if (epoch > prefs.getLong(SYNCED_EPOCH, 0L)) epoch else 0L
+        }
+
+        internal fun markResetSynced(context: Context, epoch: Long) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(SYNCED_EPOCH, epoch).apply()
+        }
+
+        internal fun clearHostStatus(context: Context): Boolean {
+            val cleared = context.getSharedPreferences("host_status", Context.MODE_PRIVATE)
+                .edit().clear().commit()
             URI?.let { context.contentResolver.notifyChange(it, null) }
             STATUS_URI?.let { context.contentResolver.notifyChange(it, null) }
-            return nextEpoch
+            return cleared
         }
 
         /** ホスト側から最新のクラッシュ保護解除エポックを不安定クライアント経由で取得する。 */

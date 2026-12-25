@@ -44,7 +44,7 @@ import kotlin.jvm.JvmField
 import kotlin.jvm.JvmStatic
 import kotlin.math.log
 
-/* Owns Samsung's native live-tile lifetime without suppressing app lifecycle methods. */
+/* アプリのライフサイクル通知を妨げずに Samsung 標準のライブタイルを管理する。 */
 class RecentsLiveTileHooks {
     private val focus: RecentsFocusClient = RecentsFocusClient()
     private val focusOwners: MutableMap<Any?, RecentsFocusClient.Lease?> =
@@ -251,8 +251,18 @@ class RecentsLiveTileHooks {
         }
     }
 
-    @Throws(Exception::class)
-    fun install(app: Context?, apk: String?, loader: ClassLoader?) {
+    fun installWhenReady(app: Application, loader: ClassLoader?, complete: (Boolean) -> Unit) {
+        setDiagnostic("pending")
+        DiscoveryRetryRunner.feature("RECENTS_LIVE", onComplete = { ready ->
+            if (!ready) setDiagnostic("unavailable")
+            complete(ready)
+        }) {
+            install(app, app.applicationInfo.sourceDir, loader)
+            true
+        }
+    }
+
+    private fun install(app: Context?, apk: String?, loader: ClassLoader?) {
         hookClassLoader = loader
         runCatching {
             val drawableClass =
@@ -996,7 +1006,7 @@ class RecentsLiveTileHooks {
                     },
                 ),
             )
-            // Return/cancel decisions must restore focus policy before native finish returns focus.
+            // 復帰とキャンセルでは、標準の終了処理がフォーカスを戻す前にポリシーを復元する。
             hook(
                 request,
                 false,
@@ -1013,8 +1023,7 @@ class RecentsLiveTileHooks {
                     focus.end(focusOwners.remove(p!!.thisObject))
                 },
             )
-            // Native onGestureEnd/onSettledOnTarget may bypass both public finish entry points.
-            // This shared gate runs before finishGestureTransition can return focus to the app.
+            // 標準のジェスチャー終了処理から直接フォーカスが戻る場合にも共通の判定を通す。
             hook(
                 finishController,
                 false,
@@ -1062,12 +1071,7 @@ class RecentsLiveTileHooks {
                     }
                 },
             )
-            // Suggested-app icons enter getLaunchOptions before getActivityLaunchOptions. Its
-            // native
-            // transitionRunning gate otherwise waits for the very controller we retained, so the
-            // old
-            // later hook never executes and multiple taps queue launches until another exit
-            // releases it.
+            // おすすめアプリの起動は getLaunchOptions が先に呼ばれる。保持中の制御処理をここで解放し、連続タップが滞留するのを防ぐ。
             hook(
                 launchRequest,
                 false,
@@ -1075,8 +1079,7 @@ class RecentsLiveTileHooks {
                     releaseForLaunch(launchView, p!!.args[0], "recents app launch")
                 },
             )
-            // Task cards also have direct getActivityLaunchOptions callers; retain their completion
-            // path.
+            // タスクカードが getActivityLaunchOptions を直接呼ぶ経路でも完了処理を維持する。
             hook(
                 launch,
                 false,
@@ -1088,10 +1091,7 @@ class RecentsLiveTileHooks {
             runCatching { hookRecentsOpenRecovery(loader, controllerType) }.onFailure { error ->
                 HookEntry.log("RECENTS_LIVE_OPEN_RECOVERY_WARN ${error.javaClass.simpleName}: ${error.message}")
             }
-            // initialize() can run before ActivityThread publishes mInitialApplication. The
-            // supplied
-            // Application context is already attached; getApplicationContext() can still return
-            // null.
+            // 起動直後は getApplicationContext() が未設定の場合があるため、接続済みの Application を使う。
             context = app
             check(app is Application) { "Attached Application required" }
             application = app
@@ -1784,7 +1784,7 @@ class RecentsLiveTileHooks {
     fun setEnabled(value: Boolean) {
         if (hooks.isEmpty()) {
             enabled = false
-            setDiagnostic("unavailable")
+            if (diagnostic != "pending") setDiagnostic("unavailable")
             return
         }
         val next: Boolean = value && !failed

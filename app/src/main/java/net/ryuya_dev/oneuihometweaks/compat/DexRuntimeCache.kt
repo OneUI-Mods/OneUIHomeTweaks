@@ -23,6 +23,7 @@ object DexRuntimeCache {
 
     @Volatile private var hostContext: Context? = null
     private val memoryProofs = ConcurrentHashMap<Pair<String, String>, Map<String, String?>>()
+    private val failures = ConcurrentHashMap<Pair<String, String>, String>()
     private val inFlight = ConcurrentHashMap.newKeySet<Pair<String, String>>()
     private val idleCallbacks = mutableListOf<() -> Unit>()
     private val worker: Executor by lazy {
@@ -68,6 +69,7 @@ object DexRuntimeCache {
     /** テスト用にインメモリキャッシュと実行中状態をクリアする。 */
     internal fun clearForTest() {
         memoryProofs.clear()
+        failures.clear()
         inFlight.clear()
         synchronized(idleCallbacks) { idleCallbacks.clear() }
     }
@@ -84,27 +86,19 @@ object DexRuntimeCache {
         if (runNow) action()
     }
 
-    /**
-     * 機能別 DexKit 探索をキャッシュ付きで実行する。
-     * キャッシュミス時にメインスレッド上であればバックグラウンドへ解析を逃がして `null` を返す。
-     */
-    fun queryOrWarmup(
-        apk: String,
-        rule: String,
-        block: (DexKitBridge) -> Map<String, String?>,
-    ): Map<String, String?>? = try {
-        query(apk, rule, block)
-    } catch (_: PendingDiscoveryException) {
-        null
-    }
-
     fun query(
         apk: String,
         rule: String,
         block: (DexKitBridge) -> Map<String, String?>,
+    ): Map<String, String?> =
+        runOffMainOrSync(apk, rule, null) { loadOrExplore(apk, rule, block) }
+            ?: throw PendingDiscoveryException(rule)
+
+    private fun loadOrExplore(
+        apk: String,
+        rule: String,
+        block: (DexKitBridge) -> Map<String, String?>,
     ): Map<String, String?> {
-        val key = apk to rule
-        memoryProofs[key]?.let { return it }
         val context = checkNotNull(hostContext) { "Discovery cache not configured" }
         val uri = Uri.parse("content://${DexKitConfig.MODULE_ID}.dexkit/ready")
         val request =
@@ -117,53 +111,16 @@ object DexRuntimeCache {
                 callUnstableProvider(context, uri, "feature_begin", context.packageName, request)
             ) { "DexKit provider unavailable" }
         val token = start.getString("token")
-        if (token != null && mainThreadCheck()) {
-            scheduleBackgroundDiscovery(context, uri, apk, rule, token, block)
-            throw PendingDiscoveryException(rule)
+        val result = if (token == null) {
+            GenerationStore.decode(checkNotNull(start.getByteArray("snapshot")))
+        } else {
+            exploreAndFinish(context, uri, apk, rule, token, block)
         }
-        val result =
-            if (token == null) {
-                val decoded = GenerationStore.decode(checkNotNull(start.getByteArray("snapshot")))
-                if (decoded.state == "interrupted" && key in inFlight) {
-                    throw PendingDiscoveryException(rule)
-                }
-                decoded
-            } else {
-                exploreAndFinish(context, uri, apk, rule, token, block)
-            }
         check(result.state == "ready") {
             "Discovery unavailable for this version: ${result.state}" +
                 (result.bindings["detail"]?.let { " ($it)" } ?: "")
         }
-        memoryProofs[key] = result.bindings
         return result.bindings
-    }
-
-    private fun scheduleBackgroundDiscovery(
-        context: Context,
-        uri: Uri,
-        apk: String,
-        rule: String,
-        token: String,
-        block: (DexKitBridge) -> Map<String, String?>,
-    ) {
-        val key = apk to rule
-        if (!inFlight.add(key)) return
-        val executor = workerOverride ?: worker
-        executor.execute {
-            try {
-                val explored = exploreAndFinish(context, uri, apk, rule, token, block)
-                if (explored.state == "ready") {
-                    memoryProofs[key] = explored.bindings
-                }
-                HookEntry.log("DEX_RUNTIME_WARMUP_DONE rule=$rule state=${explored.state}")
-            } catch (error: Throwable) {
-                HookEntry.log("DEX_RUNTIME_WARMUP_FAILED rule=$rule ${error.javaClass.simpleName}: ${error.message}")
-            } finally {
-                inFlight.remove(key)
-                notifyIfIdle()
-            }
-        }
     }
 
     private fun notifyIfIdle() {
@@ -189,6 +146,8 @@ object DexRuntimeCache {
                     bridge.setThreadNum(2)
                     GenerationStore.Result("ready", block(bridge))
                 }
+            } catch (pending: PendingDiscoveryException) {
+                throw pending
             } catch (error: Exception) {
                 discoveryFailure("failed", error)
             } catch (error: LinkageError) {
@@ -227,7 +186,7 @@ object DexRuntimeCache {
         }
     }
 
-    /** テスト用にメインスレッド回避ロジックだけを直接検証するための内部ヘルパー。 */
+    /** メモリミス時は Provider の取得・永続キャッシュの読込から完了通知まで同じワーカーで行う。 */
     internal fun runOffMainOrSync(
         apk: String,
         rule: String,
@@ -236,27 +195,45 @@ object DexRuntimeCache {
     ): Map<String, String?>? {
         val key = apk to rule
         memoryProofs[key]?.let { return it }
-        if (cached != null) {
-            memoryProofs[key] = cached
-            return cached
+        if (cached != null) return cached.also { memoryProofs[key] = it }
+        failures[key]?.let { error(it) }
+        val defer = mainThreadCheck()
+        if (!inFlight.add(key)) return null
+
+        fun finish() {
+            inFlight.remove(key)
+            notifyIfIdle()
         }
-        if (mainThreadCheck()) {
-            if (inFlight.add(key)) {
-                val executor = workerOverride ?: worker
-                executor.execute {
-                    try {
-                        memoryProofs[key] = discover()
-                    } finally {
-                        inFlight.remove(key)
-                        notifyIfIdle()
-                    }
+        fun resolve(): Map<String, String?> {
+            memoryProofs[key]?.let { return it }
+            failures[key]?.let { error(it) }
+            return discover().also { memoryProofs[key] = it }
+        }
+        if (!defer) {
+            try {
+                return resolve()
+            } finally {
+                finish()
+            }
+        }
+        try {
+            (workerOverride ?: worker).execute {
+                try {
+                    resolve()
+                } catch (_: PendingDiscoveryException) {
+                    // 依存先の探索が終わるまでは非対応と確定しない。
+                } catch (error: Throwable) {
+                    // 次の登録試行で実際の失敗を返し、同じ世代で無限に再予約しない。
+                    failures[key] = "${error.javaClass.simpleName}: ${error.message}"
+                } finally {
+                    finish()
                 }
             }
-            return null
+        } catch (error: RuntimeException) {
+            finish()
+            throw error
         }
-        val resolved = discover()
-        memoryProofs[key] = resolved
-        return resolved
+        return null
     }
 
     private fun discoveryFailure(state: String, error: Throwable): GenerationStore.Result {

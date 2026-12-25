@@ -35,11 +35,6 @@
 -keep class net.ryuya_dev.oneuihometweaks.UnlockAppFrame { *; }
 -keep class net.ryuya_dev.oneuihometweaks.unlocklogic.** { *; }
 
-# AndroidManifest 登録コンポーネント
--keep class net.ryuya_dev.oneuihometweaks.ModuleApplication { *; }
--keep class net.ryuya_dev.oneuihometweaks.ConfigProvider { *; }
--keep class net.ryuya_dev.oneuihometweaks.compat.DexKitProvider { *; }
-
 # レイアウト XML から生成されるカスタム View
 -keep class net.ryuya_dev.oneuihometweaks.QuickPanelPreview {
     public <init>(android.content.Context);
@@ -61,11 +56,6 @@
 -keep class io.github.libxposed.service.I*$* { *; }
 -keep class io.github.libxposed.service.* implements android.os.Parcelable {
     public static final ** CREATOR;
-}
-
-# DexKit JNI (libdexkit.so) から直接参照される native メソッドのみ保持
--keepclasseswithmembers,includedescriptorclasses class org.luckypray.dexkit.** {
-    native <methods>;
 }
 
 # ホストアプリ側 ClassLoader / DexKit へ文字列で渡すライブラリクラス名の R8 書き換えを防止

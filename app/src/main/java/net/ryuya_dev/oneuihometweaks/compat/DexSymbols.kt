@@ -12,7 +12,7 @@ import java.lang.reflect.Member
 import java.lang.reflect.Method
 import java.util.WeakHashMap
 
-/** Reflection uses cached, APK-scoped proof. No DexKit bridge or Binder call in a hook callback. */
+/** APK 別の検証結果からリフレクションを解決し、フックの呼び出し中に DexKit や Binder を使わない。 */
 object DexSymbols {
     private data class Group(
         val paths: List<String>,
@@ -52,6 +52,7 @@ object DexSymbols {
     private data class Snapshot(val epoch: Long, val groups: List<Group>)
 
     @Volatile private var snapshot = Snapshot(0, emptyList())
+    internal val generation: Long get() = snapshot.epoch
     @Volatile private var configured = false
     @Volatile private var prepared = false
     @Volatile private var reviewedHost = false
@@ -70,7 +71,7 @@ object DexSymbols {
         synchronized(waiting) { waiting.clear() }
     }
 
-    /** Unknown host versions wait for proof without blocking the application's main thread. */
+    /** 未知のホスト版ではメインスレッドを止めずに検証結果を待つ。 */
     fun whenPrepared(context: Context, requireProof: Boolean = false, action: () -> Unit) {
         configure(context)
         if (context.packageName !in DexKitConfig.HOSTS) {
@@ -86,7 +87,7 @@ object DexSymbols {
         action()
     }
 
-    /** Semantic-only features need actual bindings even on a previously reviewed host version. */
+    /** 照合結果に依存する機能は検証済みのホスト版でも実際の対応表を待つ。 */
     fun whenDiscovered(context: Context, action: () -> Unit) {
         configure(context)
         synchronized(waiting) {
@@ -104,12 +105,12 @@ object DexSymbols {
     }
 
     /**
-     * Used to lift an exact application-version gate only if its complete recorded contract holds.
+     * 記録済みの契約がすべて成立する場合だけアプリの版制限を解除する。
      */
     fun provenTarget(loader: ClassLoader?): Boolean {
         if (!prepared) return false
         val data = group(loader)?.bindings ?: return false
-        // Circle Search's optional plugin is resolved by its own controller.
+        // かこって検索の任意プラグインは専用処理で解決する。
         val required = data.filterKeys {
             !it.startsWith("P:") && it != "C:circle.recents.TaskSource"
         }
@@ -130,8 +131,7 @@ object DexSymbols {
             return
         configured = true
         DexRuntimeCache.configure(context)
-        // Known reviewed versions can retain their original guarded startup while preparing.
-        // An unknown version is blocked until its semantic result is available.
+        // 検証済みの版では従来の保護付き起動を許可し、未知の版では照合結果を待つ。
         val initial = mutableListOf<Group>()
         for ((pkg, versions) in DexKitConfig.KNOWN_VERSIONS) {
             try {
@@ -143,7 +143,7 @@ object DexSymbols {
                     else DexKitConfig.CLASSES_BY_TARGET[pkg].orEmpty().associate { "C:$it" to null }
                 initial += Group(listOf(info.sourceDir) + info.splitSourceDirs.orEmpty(), bindings)
             } catch (_: Exception) {
-                /* Optional package not installed. */
+                /* 任意パッケージが未インストール。 */
             }
         }
         snapshot = Snapshot(snapshot.epoch + 1, initial)
@@ -220,7 +220,7 @@ object DexSymbols {
         }
         val text = loader.toString()
         val matches = current.groups.filter { it.paths.any { path -> text.contains(path) } }
-        // Never use a similarly named class from another plugin or an ambiguous loader.
+        // 別のプラグインの同名クラスや候補が一意でないローダーは使わない。
         val found =
             if (matches.size > 1) Group(emptyList(), emptyMap(), true) else matches.singleOrNull()
         synchronized(owners) { owners[loader] = current.epoch to found }
@@ -257,8 +257,7 @@ object DexSymbols {
                     source.bindings[key]
                         ?: throw ClassNotFoundException("Unproven updated class: $name")
                 val resolved = Class.forName(actual, false, loader)
-                // A renamed plugin class can collide with a parent-loader class from another APK.
-                // Identity mappings retain Java's normal delegation for shared dependencies.
+                // 改名したクラスは親ローダーの別 APK と衝突し得る。同名の共有依存先は通常の親委譲を維持する。
                 if (actual != name && group(resolved.classLoader) !== source) {
                     throw ClassNotFoundException("Updated class belongs to another APK: $name")
                 }
@@ -368,7 +367,7 @@ object DexSymbols {
         return owner.getField(name)
     }
 
-    /** Retain the caller's original overload/boxing resolver after translating a proved name. */
+    /** 検証済みの名前を変換した後も、オーバーロードとボックス化は呼び出し側の解決方法を保つ。 */
     fun invocationName(owner: Class<*>, name: String, parameterCount: Int): String {
         var current: Class<*>? = owner
         while (current != null) {

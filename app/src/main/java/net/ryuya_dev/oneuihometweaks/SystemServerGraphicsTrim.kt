@@ -26,7 +26,18 @@ internal object SystemServerGraphicsTrim {
     private val retired = AtomicBoolean(false)
     @Volatile private var scheduleAction: ((Long) -> Unit)? = null
 
-    fun install(atm: Any? = null) {
+    @Volatile private var register: ((Context) -> Unit)? = null
+    val needsContext: Boolean get() = register != null
+
+    @Synchronized
+    fun attach(atm: Any) {
+        val action = register ?: return
+        val context = extractContext(atm) ?: return
+        register = null
+        action(context)
+    }
+
+    fun install() {
         try {
             val hrClass = Class.forName("android.graphics.HardwareRenderer")
             val trimCaches: Method =
@@ -71,9 +82,8 @@ internal object SystemServerGraphicsTrim {
             scheduleAction = scheduler
             scheduler(INITIAL_DELAY_MS)
 
-            val systemContext = extractContext(atm)
-            var screenOffReceiver: BroadcastReceiver? = null
-            if (systemContext != null) {
+            var unregister: (() -> Unit)? = null
+            register = { systemContext ->
                 val receiver =
                     object : BroadcastReceiver() {
                         override fun onReceive(context: Context?, intent: Intent?) {
@@ -94,24 +104,24 @@ internal object SystemServerGraphicsTrim {
                             IntentFilter(Intent.ACTION_SCREEN_OFF),
                             Context.RECEIVER_NOT_EXPORTED,
                         )
-                        screenOffReceiver = receiver
+                        unregister = { systemContext.unregisterReceiver(receiver) }
                     }
                 }
             }
 
             ModernHook.onGenerationRetired {
                 retired.set(true)
+                register = null
                 scheduleAction = null
                 main.removeCallbacks(trimTask)
                 // RecentsFocusServer.handOff() が WindowManagerGlobalLock を保持した状態で呼ばれるため、
                 // AMS ロックを取得する unregisterReceiver() は必ずロック外のメイン Looper へオフロードする。
                 main.post {
-                    val registered = screenOffReceiver ?: return@post
-                    screenOffReceiver = null
-                    runCatching { systemContext?.unregisterReceiver(registered) }
+                    runCatching { unregister?.invoke() }
+                    unregister = null
                 }
             }
-            HookEntry.log("SYSTEM_SERVER_GRAPHICS_TRIM_READY screenOff=${systemContext != null}")
+            HookEntry.log("SYSTEM_SERVER_GRAPHICS_TRIM_READY")
         } catch (error: Exception) {
             HookEntry.log(
                 "SYSTEM_SERVER_GRAPHICS_TRIM_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}"

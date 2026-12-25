@@ -220,6 +220,16 @@ class GenerationStore(
     }
 
     companion object {
+        /** ディレクトリ作成から最終書込までを含めて、ワーカーの失敗を通知可能な結果にする。 */
+        internal inline fun guarded(task: () -> Result): Result =
+            try {
+                task()
+            } catch (_: LinkageError) {
+                Result("native-unavailable")
+            } catch (_: Exception) {
+                Result("failed")
+            }
+
         private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
         const val MAX_BYTES = 16 * 1024 * 1024
         const val DEFAULT_MAX_INTERRUPTED_ATTEMPTS = 3
@@ -281,7 +291,7 @@ class GenerationStore(
             return DataInputStream(ByteArrayInputStream(expanded)).use { input ->
                 require(input.readInt() == MAGIC)
                 val state = input.readUTF()
-                require(state in setOf("ready", "failed", "interrupted", "native-unavailable"))
+                require(state in setOf("ready", "failed", "interrupted", "native-unavailable", "corrupt"))
                 val count = input.readInt()
                 require(count in 0..40_000)
                 val map = linkedMapOf<String, String?>()

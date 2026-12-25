@@ -80,14 +80,16 @@ internal object SystemUiIdleGraphicsTrim {
     private const val SCREEN_OFF_DELAY_MS: Long = 3_000L
 
     fun install(app: Context, loader: ClassLoader) {
+        val handles = mutableListOf<ModernHook.Handle>()
+        var pendingThread: HandlerThread? = null
+        var cleanup: (() -> Unit)? = null
         try {
-            // キャッシュミス時はメインスレッドで同期スキャンせずバックグラウンドへ逃がし、初回は安全にスキップする。
             val bindings =
-                DexRuntimeCache.queryOrWarmup(
+                DexRuntimeCache.query(
                     app.applicationInfo.sourceDir,
                     SystemUiIdleGraphicsTrimDiscovery.RULE,
                     SystemUiIdleGraphicsTrimDiscovery::resolve,
-                ) ?: return
+                )
             val controllerName = bindings["controller"] ?: return
             val hideName = bindings["hide"] ?: return
             val showName = bindings["show"] ?: return
@@ -114,6 +116,7 @@ internal object SystemUiIdleGraphicsTrim {
 
             val main = Handler(Looper.getMainLooper())
             val thread = HandlerThread("OneUiSystemUiTrimConfig").apply { start() }
+            pendingThread = thread
             val worker = Handler(thread.looper)
 
             val enabled = AtomicBoolean(DEFAULT_ENABLED)
@@ -166,13 +169,13 @@ internal object SystemUiIdleGraphicsTrim {
                 }
             }
 
-            ModernHook.aroundMethod(showMethod) { chain ->
+            handles += ModernHook.aroundMethod(showMethod) { chain ->
                 shadeExpanded.set(true)
                 main.removeCallbacks(trimTask)
                 chain.thisObject?.let { lastController = java.lang.ref.WeakReference(it) }
                 chain.proceed()
             }
-            ModernHook.aroundMethod(hideMethod) { chain ->
+            handles += ModernHook.aroundMethod(hideMethod) { chain ->
                 val result = chain.proceed()
                 chain.thisObject?.let { ctrl ->
                     lastController = java.lang.ref.WeakReference(ctrl)
@@ -196,9 +199,21 @@ internal object SystemUiIdleGraphicsTrim {
                         }
                     }
                 }
+            val close = {
+                retired.set(true)
+                main.removeCallbacks(trimTask)
+                worker.removeCallbacksAndMessages(null)
+                runCatching { app.contentResolver.unregisterContentObserver(observer) }
+                runCatching { app.unregisterReceiver(screenOffReceiver) }
+                thread.quit()
+                Unit
+            }
+            cleanup = close
+            ModernHook.onGenerationRetired(close)
             ModernHook.afterGenerationActivation {
-                ConfigProvider.URI?.let {
-                    app.contentResolver.registerContentObserver(it, false, observer)
+                if (retired.get()) return@afterGenerationActivation
+                runCatching {
+                    ConfigProvider.URI?.let { app.contentResolver.registerContentObserver(it, false, observer) }
                 }
                 runCatching {
                     app.registerReceiver(
@@ -209,22 +224,13 @@ internal object SystemUiIdleGraphicsTrim {
                 }
                 worker.post { readConfig() }
             }
-            ModernHook.onGenerationRetired {
-                retired.set(true)
-                main.removeCallbacks(trimTask)
-                worker.removeCallbacksAndMessages(null)
-                runCatching { app.contentResolver.unregisterContentObserver(observer) }
-                runCatching { app.unregisterReceiver(screenOffReceiver) }
-                thread.quit()
-            }
             HookEntry.log(
                 "SYSTEMUI_GRAPHICS_TRIM_READY class=$controllerName hide=$hideName show=$showName field=$expandedName"
             )
-        } catch (error: Exception) {
-            HookEntry.log(
-                "SYSTEMUI_GRAPHICS_TRIM_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}"
-            )
-        } catch (error: LinkageError) {
+        } catch (error: Throwable) {
+            handles.asReversed().forEach { runCatching { it.unhook() } }
+            cleanup?.invoke() ?: pendingThread?.quit()
+            if (error is DexRuntimeCache.PendingDiscoveryException) throw error
             HookEntry.log(
                 "SYSTEMUI_GRAPHICS_TRIM_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}"
             )

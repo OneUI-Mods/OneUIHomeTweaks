@@ -29,6 +29,7 @@ import dev.ryuya.xposedkit.AutoDeoptSession
 import dev.ryuya.xposedkit.PendingOldHooks
 import dev.ryuya.xposedkit.ProcessGuards
 import net.ryuya_dev.oneuihometweaks.compat.DexRuntimeCache
+import net.ryuya_dev.oneuihometweaks.compat.OneUiSyntheticsDexResolvers
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleName
@@ -39,13 +40,10 @@ import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
-import java.io.FileInputStream
 import java.lang.ref.WeakReference
-import java.security.MessageDigest
 import java.util.ArrayList
 import java.util.Arrays
 import java.util.HashMap
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.function.Consumer
 import kotlin.concurrent.Volatile
@@ -288,14 +286,31 @@ class HookEntry : XposedModule() {
             val app = requireNotNull(state.getOrNull(0) as? Application)
             check(app.packageName == LAUNCHER && HostStartupGate.unlocked(app))
             fun resumePrepared() {
-                try {
+                DiscoveryRetryRunner.run<Unit>(
+                    shouldStop = { launcherRecovery !== state || launcherRetired },
+                    cancelAttempt = {},
+                    scheduleRetry = { _, retry ->
+                        DexRuntimeCache.whenWarmupIdle { launcherMain.post { retry() } }
+                    },
+                    onFailure = { attempt, error ->
+                        finish()
+                        if (attempt == 0) throw error
+                        log("LAUNCHER_HOT_RELOAD_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}")
+                    },
+                ) {
+                    if (!HomeUnlockMotion.usesLauncherOnly() &&
+                        (HookCompatibility.isCurrentSupported() || isVerifiedAndroid17Target(app.classLoader))
+                    ) {
+                        DexEvidence.settingsProof(app.applicationInfo.sourceDir, app.classLoader)
+                        OneUiSyntheticsDexResolvers.resolveLauncherSynthetics()
+                    }
                     resumePreparedLauncher(app, state)
-                } finally {
                     finish()
                 }
             }
             check(MainThreadReload.run(launcherMain) {
                 launcherRecovery = state
+                DexRuntimeCache.importProofs(state.getOrNull(6))
                 if (HomeUnlockMotion.usesLauncherOnly()) {
                     resumePrepared()
                 } else {
@@ -320,14 +335,11 @@ class HookEntry : XposedModule() {
 
     private fun resumePreparedLauncher(app: Application, state: Array<*>) {
         val loader = app.classLoader
-        DexRuntimeCache.importProofs(state.getOrNull(6))
         if (HomeUnlockMotion.usesLauncherOnly()) {
+            DexRuntimeCache.configure(app)
             val proof = state.getOrNull(8) as? Bundle
             legacyUnlockProof = proof?.keySet()?.associateWith(proof::getString)
             legacyPagesVerified = state.getOrNull(9) == true
-            if (state.size <= 9) {
-                legacyPagesVerified = hasNamedWallpaperContract(app)
-            }
         }
         val home = (state.getOrNull(2) as? WeakReference<*>)?.get() as? Activity
         pendingHomeActivity = WeakReference(home)
@@ -429,26 +441,14 @@ class HookEntry : XposedModule() {
 
     private fun installLimitedLauncher(app: Application, loader: ClassLoader?): String? {
         if (loader == null) return null
-        val unlockReady = unlockMotion.install(loader, app.applicationInfo.sourceDir, legacyUnlockProof)
-        val pagesReady = (!HomeUnlockMotion.usesLauncherOnly() || legacyPagesVerified) && try {
-            if (legacyPagesVerified) DexEvidence.workspaceVerified = true
-            pages.installForApk(app.applicationInfo.sourceDir, loader)
-            pendingHomeActivity.get()?.let(pages::setHomeWindow)
-            true
-        } catch (error: Exception) {
-            log("PAGE_UNSUPPORTED ${error.javaClass.simpleName}: ${error.message}")
-            false
-        } catch (error: LinkageError) {
-            log("PAGE_UNSUPPORTED ${error.javaClass.simpleName}: ${error.message}")
-            false
-        }
-        val liveReady = !HomeUnlockMotion.usesLauncherOnly() && runCatching {
-            liveRecents.install(app, app.applicationInfo.sourceDir, loader)
-        }.onFailure { log("RECENTS_LIVE_UNSUPPORTED ${it.javaClass.simpleName}: ${it.message}") }.isSuccess
-        if (!unlockReady && !pagesReady && !liveReady) return null
         val settingsUri = requireNotNull(ConfigProvider.URI)
-        val configWorker = launcherWorker ?: LauncherWorker("OneUIHomeTweaks").also { launcherWorker = it }
-        val wallpaper = if (pagesReady) WallpaperManager.getInstance(app) else null
+        lateinit var configWorker: LauncherWorker
+        val wallpaper = WallpaperManager.getInstance(app)
+        var unlockReady = false
+        var pagesReady = false
+        var liveReady = false
+        var remaining = 3
+        var watching = false
         fun read() {
             var unlock = false
             var pageOffsets = false
@@ -458,8 +458,8 @@ class HookEntry : XposedModule() {
                 app.contentResolver.query(settingsUri, null, null, null, null)?.use { settings ->
                     fun enabled(key: String) = settings.getInt(settings.getColumnIndexOrThrow(key)) != 0
                     if (settings.moveToFirst() && enabled("enabled")) {
-                        unlock = unlockReady && enabled(HomeUnlockMotion.KEY)
                         val homeEnabled = enabled("home_enabled")
+                        unlock = HomeUnlockMotion.shouldEnable(unlockReady, homeEnabled, enabled(HomeUnlockMotion.KEY))
                         pageOffsets = pagesReady && homeEnabled && enabled("pages")
                         live = liveReady && homeEnabled && enabled("recents_live_tile")
                         if (live) {
@@ -470,6 +470,7 @@ class HookEntry : XposedModule() {
                 if (live) liveRecents.connectFocus(app)
                 if (pageOffsets) pageOffsets = wallpaper?.wallpaperInfo != null
             }.onFailure {
+                unlock = false
                 pageOffsets = false
                 live = false
                 focusMode = 0
@@ -484,6 +485,43 @@ class HookEntry : XposedModule() {
                 }
             }
         }
+        fun detail() = listOfNotNull(
+            "Home unlock animation".takeIf { unlockReady },
+            "live wallpaper pages".takeIf { pagesReady },
+            "live Recents".takeIf { liveReady },
+            "DexKit pending".takeIf { remaining > 0 },
+        ).joinToString()
+
+        fun completed() {
+            remaining--
+            if (!watching) return
+            configWorker.handler.post(::read)
+            if (remaining == 0) {
+                val features = detail()
+                if (features.isEmpty()) HostStatus.report(app, "UNSUPPORTED", "No verified Home feature contract")
+                else HostStatus.reportFeature(app, null, "LIMITED", features, BuildConfig.VERSION_CODE)
+            }
+        }
+        DiscoveryRetryRunner.feature("HOME_UNLOCK", onComplete = { unlockReady = it; completed() }) {
+            unlockMotion.install(loader, app.applicationInfo.sourceDir, legacyUnlockProof)
+        }
+        DiscoveryRetryRunner.feature("PAGE", onComplete = { pagesReady = it; completed() }) {
+            if (legacyPagesVerified) DexEvidence.workspaceVerified = true
+            pages.installForApk(app.applicationInfo.sourceDir, loader)
+            true
+        }
+        if (HomeUnlockMotion.usesLauncherOnly()) completed()
+        else liveRecents.installWhenReady(app, loader) {
+            liveReady = it
+            completed()
+        }
+        if (remaining == 0 && !unlockReady && !pagesReady && !liveReady) {
+            stopLimitedLifecycle(app)
+            return null
+        }
+        configWorker = launcherWorker ?: LauncherWorker("OneUIHomeTweaks").also { launcherWorker = it }
+        watchLimitedLifecycle(app)
+        watching = true
         val observer = object : ContentObserver(configWorker.handler) {
             override fun onChange(selfChange: Boolean) = read()
         }
@@ -492,7 +530,7 @@ class HookEntry : XposedModule() {
             configWorker.handler.post(::read)
         }
         ModernHook.onGenerationRetired { app.contentResolver.unregisterContentObserver(observer) }
-        if (pagesReady) {
+        if (pagesReady || remaining > 0) {
             val wallpaperListener = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
                     configWorker.handler.post(::read)
@@ -503,11 +541,44 @@ class HookEntry : XposedModule() {
             }
             ModernHook.onGenerationRetired { app.unregisterReceiver(wallpaperListener) }
         }
-        return listOfNotNull(
-            "Home unlock animation".takeIf { unlockReady },
-            "live wallpaper pages".takeIf { pagesReady },
-            "live Recents".takeIf { liveReady },
-        ).joinToString()
+        return detail()
+    }
+
+    private var limitedLifecycle: ActivityLifecycleCallbacks? = null
+
+    private fun watchLimitedLifecycle(app: Application) {
+        if (limitedLifecycle != null) return
+        val lifecycle = object : ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                if (launcherRetired || activity.javaClass.compatibleName() != "$LAUNCHER.Launcher") return
+                launcherActivity = WeakReference(activity)
+                pages.setHomeWindow(activity)
+            }
+
+            override fun onActivityDestroyed(activity: Activity) {
+                if (launcherActivity.get() === activity) launcherActivity.clear()
+                pages.clearHomeWindow(activity)
+            }
+
+            override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+        }
+        app.registerActivityLifecycleCallbacks(lifecycle)
+        limitedLifecycle = lifecycle
+        ModernHook.onGenerationRetired { stopLimitedLifecycle(app) }
+        pendingHomeActivity.get()?.takeUnless { it.isDestroyed }?.let(lifecycle::onActivityResumed)
+        pendingHomeActivity.clear()
+    }
+
+    private fun stopLimitedLifecycle(app: Application) {
+        val lifecycle = limitedLifecycle ?: return
+        limitedLifecycle = null
+        app.unregisterActivityLifecycleCallbacks(lifecycle)
+        launcherActivity.get()?.let(pages::clearHomeWindow)
+        launcherActivity.clear()
     }
 
     private fun closeLauncher() {
@@ -624,6 +695,8 @@ class HookEntry : XposedModule() {
                         launcherDeoptSession(p.classLoader)
                         pages.install(p.classLoader)
                         earlyPages = true
+                    } catch (_: DexRuntimeCache.PendingDiscoveryException) {
+                        // 通常の登録経路で探索完了後に再試行する。
                     } catch (t: Throwable) {
                         HookEntry.log("EARLY_PAGE_UNSUPPORTED " + t)
                     }
@@ -636,7 +709,10 @@ class HookEntry : XposedModule() {
                     hostAttached = true
                     context = app
                     if (olderHome) {
-                        HostStartupGate.whenUnlocked(app) { prepareOlderHome(p, app) }
+                        HostStartupGate.whenUnlocked(app) { activity ->
+                            pendingHomeActivity = WeakReference(activity)
+                            prepareOlderHome(p, app)
+                        }
                         return
                     }
                     val prepare: () -> Unit = {
@@ -723,12 +799,20 @@ class HookEntry : XposedModule() {
 
     private fun prepareOlderHome(target: TargetPackage, app: Application) {
         if (Process.myUid() / 100000 != 0) return
-        val guard = CrashGuard.enter(app)
+        val guard = try {
+            CrashGuard.enter(app)
+        } catch (error: Exception) {
+            log("GUARD_IO_ERROR ${error.javaClass.simpleName}")
+            HostStatus.report(app, "ERROR", "Startup protection unavailable")
+            return
+        }
         if (guard.blocked()) {
             HostStatus.report(app, "CRASH_GUARD", "Host startup protection is active")
             return
         }
         DexRuntimeCache.configure(app)
+        // 探索中に最初の onResume が届く場合もホームのウィンドウを記録する。
+        watchLimitedLifecycle(app)
         val worker = LauncherWorker("OneUIHomeTweaks", Process.THREAD_PRIORITY_BACKGROUND)
         launcherWorker = worker
         worker.handler.post {
@@ -746,6 +830,7 @@ class HookEntry : XposedModule() {
                 if (initialized) {
                     scheduleHealthy(guard, SystemClock.uptimeMillis() + 15_000L)
                 } else {
+                    stopLimitedLifecycle(app)
                     guard.healthy()
                     HostStatus.report(app, "UNSUPPORTED", "No verified Home feature contract")
                     launcherWorker = null
@@ -811,6 +896,8 @@ class HookEntry : XposedModule() {
                 HookEntry.log("UNSUPPORTED: stable Samsung interface mismatch")
                 return
             }
+            // 合成メソッドを参照する複数の機能を登録する前に、共通の証拠を確定する。
+            OneUiSyntheticsDexResolvers.resolveLauncherSynthetics()
             DexEvidence.verifyAndDeoptimize(p.appInfo.sourceDir, launcherLoader)
             LauncherEarlyWakeupHooks.install(app, p.classLoader)
             LauncherFocusedDisplayHooks.install(app, p.classLoader)
@@ -821,8 +908,12 @@ class HookEntry : XposedModule() {
             }
             LauncherTransitionIconBlur.install(app, p.classLoader)
             LauncherLaunchMergeHooks.install(app, p.classLoader)
-            unlockMotion.install(p.classLoader, app.applicationInfo.sourceDir)
-            recentsThumbnailCache.install(p.classLoader, app.applicationInfo.sourceDir)
+            DiscoveryRetryRunner.feature("HOME_UNLOCK", onComplete = { requestRefresh() }) {
+                unlockMotion.install(p.classLoader, app.applicationInfo.sourceDir)
+            }
+            DiscoveryRetryRunner.feature("RECENTS_THUMBNAIL_CACHE", onComplete = { requestRefresh() }) {
+                recentsThumbnailCache.install(p.classLoader, app.applicationInfo.sourceDir)
+            }
             if (Build.VERSION.SDK_INT == 37) {
                 StockSurfaceAnimationHooks.install(app, p.classLoader)
             }
@@ -997,29 +1088,19 @@ class HookEntry : XposedModule() {
                     },
                 )
             )
-            if (!earlyPages)
-                try {
+            if (!earlyPages) {
+                DiscoveryRetryRunner.feature("PAGE", onComplete = { requestRefresh() }) {
                     pages.installForApk(p.appInfo.sourceDir, p.classLoader)
-                } catch (t: Throwable) {
-                    HookEntry.log("PAGE_UNSUPPORTED " + t)
+                    true
                 }
+            }
             try {
                 drawer.install(p.classLoader)
             } catch (t: Throwable) {
                 HookEntry.log("DRAWER_UNSUPPORTED " + t)
             }
             initialize(app)
-            val exact: Boolean =
-                HookEntry.FINGERPRINT == Build.FINGERPRINT &&
-                    HookEntry.LAUNCHER_SHA == HookEntry.sha256(p.appInfo.sourceDir)
-            HookEntry.log(
-                ("HOOKS_READY: " +
-                    (if (exact) "verified APK"
-                    else
-                        "updated APK; structural checks passed; consumer read verification required") +
-                    "; modern Xposed API=" +
-                    ModernHook.apiVersion())
-            )
+            HookEntry.log("HOOKS_READY: structural checks passed; modern Xposed API=${ModernHook.apiVersion()}")
         } catch (pending: DexRuntimeCache.PendingDiscoveryException) {
             // 設定の探索待ちは起動失敗にせず、共通の再試行処理へ戻す。
             throw pending
@@ -1095,11 +1176,7 @@ class HookEntry : XposedModule() {
             requestRefresh()
         }
         liveRecents.setStateListener(Runnable { requestLauncherStatus() })
-        try {
-            liveRecents.install(app, app.getApplicationInfo().sourceDir, launcherLoader)
-        } catch (t: Throwable) {
-            HookEntry.log("RECENTS_LIVE_UNSUPPORTED " + t)
-        }
+        liveRecents.installWhenReady(app, launcherLoader) { requestRefresh() }
         try {
             folders.install(launcherLoader)
         } catch (t: Throwable) {
@@ -1494,10 +1571,6 @@ class HookEntry : XposedModule() {
 
     companion object {
         const val LAUNCHER: String = "com.sec.android.app.launcher"
-        private const val FINGERPRINT: String =
-            "samsung/m3qjpnw/m3q:16/BP4A.251205.006/S948QOPS1AZHL_SJP1AZHL:user/release-keys"
-        private const val LAUNCHER_SHA: String =
-            "e8f0ac6818d066549720ebbeea6ac6c13e04e4ee93a26f5ea35589b6dc0bb291"
         private const val FONT: String = "need_dark_font"
         private const val STATUS: String = "need_dark_statusbar"
 
@@ -1505,22 +1578,6 @@ class HookEntry : XposedModule() {
         fun log(message: String?) {
             Log.i("OneUIHomeTweaks", message!!)
             ModernHook.log(message)
-        }
-
-        @JvmStatic
-        @Throws(Exception::class)
-        private fun sha256(path: String?): String? {
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(65536)
-            FileInputStream(path).use { stream ->
-                var n: Int
-                while ((stream.read(buffer).also { n = it }) != -1) digest.update(buffer, 0, n)
-            }
-            val result = StringBuilder()
-            for (b in digest.digest()) result.append(
-                String.format(Locale.ROOT, "%02x", b.toInt() and 255)
-            )
-            return result.toString()
         }
     }
 }

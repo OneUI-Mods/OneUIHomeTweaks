@@ -109,6 +109,8 @@ internal class RecentsThumbnailCacheHooks {
                 "RECENTS_THUMBNAIL_CACHE_READY class=$cacheClassName main=$mainFieldName carousel=$carouselFieldName"
             )
             true
+        } catch (pending: DexRuntimeCache.PendingDiscoveryException) {
+            throw pending
         } catch (error: Exception) {
             HookEntry.log(
                 "RECENTS_THUMBNAIL_CACHE_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}"

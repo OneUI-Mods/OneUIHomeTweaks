@@ -7,7 +7,7 @@ import android.os.IBinder
 import kotlin.jvm.Synchronized
 
 /*
- * App-owned broker. The backend is discovered by Launcher; source apps cannot register or use it.
+ * ホームが見つけた接続先を管理する。一般アプリからの登録や利用は許可しない。
  */
 class RecentsFocusRegistry(context: Context) {
     private val context: Context
@@ -27,8 +27,7 @@ class RecentsFocusRegistry(context: Context) {
         val transport = data?.getBoolean(RecentsFocusWire.TASK_MANAGER) == true
         val previous = backend
         val status = checkNotNull(RecentsFocusWire.call(candidate, RecentsFocusWire.STATUS, null, transport))
-        val current = syncFocusMode(candidate, transport, status)
-        syncLauncherRetention(candidate, transport, current)
+        val current = syncLauncherRetention(candidate, transport, syncFocusMode(candidate, transport, status))
         backend = candidate
         viaTaskManager = transport
         val result = Bundle()
@@ -88,22 +87,31 @@ class RecentsFocusRegistry(context: Context) {
     private fun syncLauncherRetention(endpoint: IBinder, transport: Boolean, status: Bundle?): Bundle? {
         val homeKey = StockLauncherActivityRetention.HOME_KEY
         val recentsKey = StockLauncherActivityRetention.RECENTS_KEY
-        if (status?.containsKey(homeKey) != true || !status.containsKey(recentsKey)) return status
+        if (status == null) return null
+        val retention = status.containsKey(homeKey) && status.containsKey(recentsKey)
+        val snapshots = status.containsKey(StockSnapshotCacheTrim.KEY)
+        if (!retention && !snapshots) return status
         val p = context.getSharedPreferences(ConfigProvider.PREFS, Context.MODE_PRIVATE)
         val homeEnabled = p.getBoolean("enabled", true) && p.getBoolean("home_enabled", true)
         val home = homeEnabled && p.getBoolean(homeKey, false)
         val recents = homeEnabled && p.getBoolean(recentsKey, false)
         val keep = p.getInt(StockSnapshotCacheTrim.KEY, StockSnapshotCacheTrim.AOSP)
             .coerceIn(StockSnapshotCacheTrim.MIN, StockSnapshotCacheTrim.MAX)
-        val keepMatches = !status.containsKey(StockSnapshotCacheTrim.KEY) ||
-            status.getInt(StockSnapshotCacheTrim.KEY) == keep
-        if (status.getBoolean(homeKey) == home && status.getBoolean(recentsKey) == recents && keepMatches) {
-            return status
-        }
+        val trim = BuildConfig.STOCK_SNAPSHOT_CACHE_TRIM && homeEnabled
+        val retentionChanged = retention && (status.getBoolean(homeKey) != home || status.getBoolean(recentsKey) != recents)
+        val snapshotChanged = snapshots && (status.getInt(StockSnapshotCacheTrim.KEY) != keep ||
+            (status.containsKey(StockSnapshotCacheTrim.ENABLED_KEY) &&
+                status.getBoolean(StockSnapshotCacheTrim.ENABLED_KEY) != trim))
+        if (!retentionChanged && !snapshotChanged) return status
         val data = Bundle().apply {
-            putBoolean(homeKey, home)
-            putBoolean(recentsKey, recents)
-            putInt(StockSnapshotCacheTrim.KEY, keep)
+            if (retention) {
+                putBoolean(homeKey, home)
+                putBoolean(recentsKey, recents)
+            }
+            if (snapshots) {
+                putInt(StockSnapshotCacheTrim.KEY, keep)
+                putBoolean(StockSnapshotCacheTrim.ENABLED_KEY, trim)
+            }
         }
         return RecentsFocusWire.call(endpoint, RecentsFocusWire.KEEP_LAUNCHER_SCREENS, data, transport)
     }

@@ -25,7 +25,7 @@ import kotlin.math.log
 import kotlin.math.max
 import kotlin.math.round
 
-/* Sends standard launcher offsets; never synthesizes swipe gestures in the wallpaper. */
+/* ホーム標準のオフセットを送り、壁紙への疑似スワイプは行わない。 */
 class PageBridge {
     companion object {
         internal const val WORKSPACE = "com.honeyspace.ui.honeypots.workspace.presentation.WorkspaceFastRecyclerView"
@@ -47,6 +47,9 @@ class PageBridge {
     private var scrollForPage: Method? = null
     private var cellType: Method? = null
     private var spaceInfo: Method? = null
+    private var spaceType: Class<*>? = null
+    private var spaceGeneration = -1L
+    private var isDexSpace: Method? = null
     private var currentState: Method? = null
     private var visibleCount: Method? = null
     private var cells: Class<*>? = null
@@ -67,6 +70,7 @@ class PageBridge {
     /** 壁紙オフセットを送信した直後に呼び出すリスナーを登録する。 */
     internal fun setOnOffsetSent(listener: (() -> Unit)?) {
         onOffsetSent = listener
+        freeGrid?.setOnOffsetSent(listener)
     }
     private var lastSkipped: String? = null
     private val ownWallpaperWrite = ThreadLocal.withInitial { false }
@@ -82,7 +86,7 @@ class PageBridge {
 
     internal fun setFreeGridClassObserver(observer: (Class<*>) -> Unit) {
         freeGridClassObserver = observer
-        // Home Up may already have been discovered before the observer was registered.
+        // 監視登録前に Home Up が検出されている場合もある。
         freeGrid?.let { bridge ->
             bridge.freeGridClassObserver = observer
             bridge.freeGridClass?.let(observer)
@@ -120,7 +124,7 @@ class PageBridge {
         currentState = workspace.compatibleDeclaredMethod("getCurrentState")
         currentState!!.setAccessible(true)
         val base = DexSymbols.findClass("com.honeyspace.ui.common.FastRecyclerView", false, loader)
-        // Verified caller contains the actual virtual scroll callback; undo possible ART inlining.
+        // スクロールの仮想呼び出しを含むことが確認できた呼び出し元の最適化を解除する。
         val scrollCaller = base.compatibleDeclaredMethod("swipeScrollToWithOverScroll", Int::class.javaPrimitiveType)
         check(scrollCaller.returnType == Void.TYPE && !Modifier.isStatic(scrollCaller.modifiers)) {
             "Workspace scroll caller signature changed"
@@ -166,8 +170,7 @@ class PageBridge {
                                 val position = bridge.position(view) ?: return
                                 if (p.args[0] !== position.token) return
                                 val incoming = p.args[1] as? Float ?: return
-                                // This writer has its own offset-step fields. Correct that same
-                                // manager instance before its one native IPC sends both values.
+                                // 送信元固有のステップ幅を、両方の値が標準の IPC で送られる前に同じインスタンスで補正する。
                                 (p.thisObject as WallpaperManager).setWallpaperOffsetSteps(
                                     position.step,
                                     0f,
@@ -182,8 +185,7 @@ class PageBridge {
                                         )
                                 }
                             } catch (error: Throwable) {
-                                // Retain native writes and stop retrying this correction after a
-                                // failure.
+                                // 失敗後は補正を中止して標準の書き込みを続ける。
                                 nativeWriterFailed = true
                                 HookEntry.log(
                                     "PAGE_NATIVE_WRITE_UNAVAILABLE ${error.javaClass.simpleName}"
@@ -248,21 +250,7 @@ class PageBridge {
                             "com.samsung.android.app.homestar" != ctx.getPackageName()
                     )
                         return
-                    try {
-                        val name: String =
-                            "com.honeyspace.ui.honeypots.freegrid.presentation.FreeGridFastRecyclerView"
-                        DexEvidence.verifyScrollContract(ctx.getApplicationInfo().sourceDir, name)
-                        val bridge = PageBridge()
-                        bridge.isFreeGrid = true
-                        bridge.freeGridObserver = freeGridObserver
-                        bridge.freeGridClassObserver = freeGridClassObserver
-                        bridge.installFreeGrid(DexSymbols.findClass(name, false, pluginLoader))
-                        freeGrid = bridge
-                        bridge.homeActivity = homeActivity
-                        bridge.setEnabled(enabled)
-                    } catch (t: Throwable) {
-                        HookEntry.log("FREEGRID_PAGE_UNSUPPORTED " + t)
-                    }
+                    discoverFreeGrid(ctx, pluginLoader)
                 }
             },
         )
@@ -281,32 +269,38 @@ class PageBridge {
                                 (p.thisObject as Context).getPackageName()
                     )
                         return
-                    discovering = true
-                    try {
-                        val name: String =
-                            "com.honeyspace.ui.honeypots.freegrid.presentation.FreeGridFastRecyclerView"
-                        DexEvidence.verifyScrollContract(
-                            (p.thisObject as Context).getApplicationInfo().sourceDir,
-                            name,
-                        )
-                        val bridge = PageBridge()
-                        bridge.isFreeGrid = true
-                        bridge.freeGridObserver = freeGridObserver
-                        bridge.freeGridClassObserver = freeGridClassObserver
-                        bridge.installFreeGrid(DexSymbols.findClass(name, false, pluginLoader))
-                        freeGrid = bridge
-                        bridge.homeActivity = homeActivity
-                        bridge.setEnabled(enabled)
-                    } catch (t: Throwable) {
-                        discoveryFailed = true
-                        HookEntry.log("FREEGRID_PAGE_UNSUPPORTED " + t)
-                    } finally {
-                        discovering = false
-                    }
+                    discoverFreeGrid(p.thisObject, pluginLoader)
                 }
             },
         )
         HookEntry.log("PAGE_HOME_UP_READY")
+    }
+
+    private fun discoverFreeGrid(context: Context, loader: ClassLoader) {
+        if (discovering || discoveryFailed || freeGrid != null) return
+        discovering = true
+        DiscoveryRetryRunner.feature("FREEGRID_PAGE", onComplete = {
+            discovering = false
+            discoveryFailed = !it
+        }) {
+            if (freeGrid == null) {
+                val name = "com.honeyspace.ui.honeypots.freegrid.presentation.FreeGridFastRecyclerView"
+                DexEvidence.verifyScrollContract(context.applicationInfo.sourceDir, name)
+                attachFreeGrid(DexSymbols.findClass(name, false, loader))
+            }
+            true
+        }
+    }
+
+    private fun attachFreeGrid(workspace: Class<*>): PageBridge = PageBridge().also {
+        it.isFreeGrid = true
+        it.homeActivity = homeActivity
+        it.freeGridObserver = freeGridObserver
+        it.freeGridClassObserver = freeGridClassObserver
+        it.setOnOffsetSent(onOffsetSent)
+        it.installFreeGrid(workspace)
+        freeGrid = it
+        it.setEnabled(enabled)
     }
 
     @Throws(Exception::class)
@@ -405,14 +399,7 @@ class PageBridge {
         fun view(index: Int) = (state.getOrNull(index) as? WeakReference<*>)?.get() as? ViewGroup
         view(0)?.takeIf(ViewGroup::isAttachedToWindow)?.let(::request)
         view(1)?.takeIf(ViewGroup::isAttachedToWindow)?.let { live ->
-            val bridge = freeGrid ?: PageBridge().also {
-                it.isFreeGrid = true
-                it.homeActivity = homeActivity
-                it.freeGridObserver = freeGridObserver
-                it.freeGridClassObserver = freeGridClassObserver
-                it.installFreeGrid(live.javaClass)
-                freeGrid = it
-            }
+            val bridge = freeGrid ?: attachFreeGrid(live.javaClass)
             bridge.request(live)
         }
     }
@@ -426,6 +413,10 @@ class PageBridge {
         }
         pendingView = null
         freeGrid?.closeForReload()
+        freeGrid = null
+        homeActivity.clear()
+        spaceType = null
+        isDexSpace = null
         freeGridObserver = null
         freeGridClassObserver = null
         freeGridClass = null
@@ -455,8 +446,7 @@ class PageBridge {
     private fun removeFocusListener() {
         focusObserver.get()?.takeIf(ViewTreeObserver::isAlive)
             ?.removeOnWindowFocusChangeListener(homeFocus)
-        // Attaching merges a detached view's observer into the window's one. Remove it there as well,
-        // or the window keeps this generation's listener after a reload.
+        // 接続時に監視先がウィンドウへ統合されるため、そちらからも旧世代のリスナーを外す。
         focusDecor.get()?.viewTreeObserver?.takeIf(ViewTreeObserver::isAlive)
             ?.removeOnWindowFocusChangeListener(homeFocus)
         focusObserver.clear()
@@ -484,8 +474,7 @@ class PageBridge {
         if (isFreeGrid) freeGridObserver?.accept(view)
         if (!enabled || failed) return
         pendingView = last
-        // A replaced workspace can lose its View callbacks before detaching. Keep the
-        // scheduled frame on the launcher looper and always use the newest workspace.
+        // ビュー交換でコールバックが失われないよう、ホームのルーパーで予約し最新のワークスペースを使う。
         if (!frameScheduled) {
             frameScheduled = true
             Choreographer.getInstance().postFrameCallback(sendWallpaperOffset)
@@ -509,7 +498,7 @@ class PageBridge {
 
     private fun position(view: ViewGroup): Position? {
         val owner = homeActivity.get()
-        // Remote launcher previews build their own workspace. Never send their offsets to home.
+        // プレビュー専用のワークスペースから実際のホームへオフセットを送らない。
         if (owner == null || owner.isDestroyed()) return skip("no home activity")
         if (!owner.hasWindowFocus()) return skip("home does not have focus")
         if (view.windowToken !== owner.window.decorView.windowToken) return skip("different window")
@@ -522,8 +511,14 @@ class PageBridge {
         )
             return skip("workspace is hidden or on another display")
         val info = spaceInfo!!.invoke(view)
+        val generation = DexSymbols.generation
+        if (spaceType !== info.javaClass || spaceGeneration != generation) {
+            isDexSpace = info.javaClass.compatibleMethod("isDexSpace")
+            spaceType = info.javaClass
+            spaceGeneration = generation
+        }
         if (
-            info.javaClass.compatibleMethod("isDexSpace").invoke(info) as Boolean ||
+            isDexSpace!!.invoke(info) as Boolean ||
                 visibleCount!!.invoke(view) as Int != 1
         )
             return skip("desktop or multiple visible pages")

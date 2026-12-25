@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.Volatile
 import kotlin.math.log
 
-/* Owns one app-bound native surface. Never moves views out of the real Quick Panel. */
+/* アプリ用の描画先を一つだけ所有し、実際のクイックパネルからビューを移動しない。 */
 class QuickPanelNativePreview(
     context: Context,
     loader: ClassLoader?,
@@ -69,14 +69,18 @@ class QuickPanelNativePreview(
         ModernHook.afterGenerationActivation { register() }
     }
 
+    @Synchronized
     private fun register() {
-        if (retired) return
+        if (!retired) publish(QuickPanelPreviewIpc.REGISTER)
+    }
+
+    private fun publish(method: String) {
         val extras = Bundle()
         extras.putBinder("backend", this)
         try {
             context
                 .getContentResolver()
-                .call(ConfigProvider.URI!!, QuickPanelPreviewIpc.REGISTER, null, extras)
+                .call(ConfigProvider.URI!!, method, null, extras)
         } catch (error: RuntimeException) {
             HookEntry.log("QUICK_PANEL_PREVIEW_REGISTRATION " + error.javaClass.getSimpleName())
         }
@@ -95,10 +99,16 @@ class QuickPanelNativePreview(
         register()
     }
 
+    @Synchronized
     fun dispose() {
+        if (retired) return
         retired = true
         failed = true
-        close()
+        try {
+            close()
+        } finally {
+            publish(QuickPanelPreviewIpc.UNREGISTER)
+        }
     }
 
     fun refresh() {

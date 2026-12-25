@@ -17,6 +17,7 @@ import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
  */
 internal object StockSnapshotCacheTrim {
     const val KEY = "snapshot_keep"
+    const val ENABLED_KEY = "snapshot_trim_enabled"
     const val AOSP = 5
     const val MIN = 2
     const val MAX = 20
@@ -25,15 +26,28 @@ internal object StockSnapshotCacheTrim {
     private val tracked = WeakHashMap<Any, Boolean>()
     @Volatile private var trimCallback: ((Any, Boolean) -> Int)? = null
 
-    /** 次回のスナップショット記録および追跡済みキャッシュへ即座に適用する保持枚数（Android標準は5）。 */
-    @Volatile var keep = AOSP
-        set(value) {
-            field = value.coerceIn(MIN, MAX)
-            trimTracked()
-        }
+    data class Policy(val keep: Int, val enabled: Boolean) {
+        fun limit(stockLimit: Int): Int = if (enabled) keep else stockLimit
+    }
+
+    /** 旧世代に設定がない場合は、初回同期まで標準の上限を維持する。 */
+    fun restored(previous: Array<*>): Policy =
+        Policy((previous.getOrNull(7) as? Int ?: AOSP).coerceIn(MIN, MAX), previous.getOrNull(8) == true)
+
+    @Volatile var policy = Policy(AOSP, false)
+        private set
+    @Volatile private var applyLimit: ((Policy) -> Unit)? = null
+    val available: Boolean get() = applyLimit != null
+
+    fun configure(keep: Int, enabled: Boolean) {
+        val next = Policy(keep.coerceIn(MIN, MAX), enabled && BuildConfig.STOCK_SNAPSHOT_CACHE_TRIM)
+        policy = next
+        applyLimit?.invoke(next)
+        if (next.enabled) trimTracked()
+    }
 
     fun install(loader: ClassLoader, atm: Any? = null) {
-        if (Build.VERSION.SDK_INT < 36) return
+        if (!BuildConfig.STOCK_SNAPSHOT_CACHE_TRIM || Build.VERSION.SDK_INT < 36) return
         val handles = mutableListOf<ModernHook.Handle>()
         var stockLimit = 0
         var limitField: Field? = null
@@ -65,21 +79,23 @@ internal object StockSnapshotCacheTrim {
                         .apply { isAccessible = true }
                 }.getOrNull()
 
-            limitField = limit
             stockLimit = limit.getInt(null)
-            limit.setInt(null, keep)
+            limitField = limit
+            val updateLimit: (Policy) -> Unit = { limit.setInt(null, it.limit(stockLimit)) }
+            updateLimit(policy)
 
             fun trim(cache: Any, isActivityCache: Boolean): Int {
                 synchronized(tracked) { tracked[cache] = isActivityCache }
-                val taskTarget = keep
-                limit.setInt(null, taskTarget)
+                val current = policy
+                if (!current.enabled) return 0
+                val taskTarget = current.keep
                 // ActivitySnapshotCacheにはOne UI標準で上限が無いため、予測バック用の直近2枚までに制限する。
                 val target = if (isActivityCache) minOf(taskTarget, ACTIVITY_MAX) else taskTarget
                 var evicted = 0
                 synchronized(lock.get(cache)!!) {
                     @Suppress("UNCHECKED_CAST")
                     val entries = running.get(cache) as android.util.ArrayMap<Int, Any>
-                    while (entries.size > target) {
+                    while (policy === current && entries.size > target) {
                         var oldest: Int? = null
                         var oldestAt = Long.MAX_VALUE
                         for (index in 0 until entries.size) {
@@ -128,21 +144,24 @@ internal object StockSnapshotCacheTrim {
 
             // ホットリロード前に既に蓄積していたスナップショットも即座に回収する。
             val initialEvicted = trimExistingFromAtm(atm, ::trim)
+            applyLimit = updateLimit
 
             ModernHook.onGenerationRetired {
+                applyLimit = null
                 trimCallback = null
                 synchronized(tracked) { tracked.clear() }
-                runCatching { if (stockLimit > 0) limit.setInt(null, stockLimit) }
+                runCatching { limit.setInt(null, stockLimit) }
             }
             HookEntry.log(
-                "STOCK_SNAPSHOT_TRIM_READY stock=$stockLimit keep=$keep " +
-                    "activityMax=${minOf(keep, ACTIVITY_MAX)} " +
+                "STOCK_SNAPSHOT_TRIM_READY stock=$stockLimit policy=$policy " +
+                    "activityMax=${minOf(policy.keep, ACTIVITY_MAX)} " +
                     "activityCache=${activityPut != null} initialEvicted=$initialEvicted"
             )
         } catch (error: Exception) {
-            handles.asReversed().forEach { it.unhook() }
+            handles.asReversed().forEach { runCatching { it.unhook() } }
+            applyLimit = null
             trimCallback = null
-            limitField?.let { runCatching { if (stockLimit > 0) it.setInt(null, stockLimit) } }
+            limitField?.let { runCatching { it.setInt(null, stockLimit) } }
             HookEntry.log(
                 "STOCK_SNAPSHOT_TRIM_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}"
             )

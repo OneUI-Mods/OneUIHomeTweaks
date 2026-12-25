@@ -1,12 +1,12 @@
 package net.ryuya_dev.oneuihometweaks.compat
 
 internal object DexKitConfig {
-    const val SCHEMA = 2
+    const val SCHEMA = 3
     const val MODULE_ID = "net.ryuya_dev.oneuihometweaks"
     val MODULE_VERSION
         get() = net.ryuya_dev.oneuihometweaks.BuildConfig.VERSION_CODE
 
-    const val PROFILE_HASH = "5fefb5d1e6152a8f20e14b750403dc5c6328845b7542d01b8ecab21ba86319ec"
+    const val PROFILE_HASH = "edd39f7acf7b635fd7c1cae71ebe4d085f153a14f927668e7cfab9a19dfd4bfa"
     const val LAYOUT_RULE = "layout-v3:"
     const val VOLUMESTAR_RULE = "volumestar-v3"
     val FEATURE_PREFIXES =

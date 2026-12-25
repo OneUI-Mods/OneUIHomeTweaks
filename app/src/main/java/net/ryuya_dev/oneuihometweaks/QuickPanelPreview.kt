@@ -21,7 +21,7 @@ import android.widget.FrameLayout
 import android.widget.FrameLayout.LayoutParams
 import android.widget.TextView
 
-/* Embeds SystemUI's own native rendering surface; contains no imitation of its controls. */
+/* SystemUI 自身の描画面を埋め込み、操作部品の模倣を避ける。 */
 class QuickPanelPreview(context: Context?, attrs: AttributeSet?) :
     FrameLayout(context!!, attrs), Callback {
     private val surface: SurfaceView
@@ -124,25 +124,28 @@ class QuickPanelPreview(context: Context?, attrs: AttributeSet?) :
                 }
                 val result: SurfacePackage? = pkg
                 val status: String? = state
-                main.post(
-                    Runnable {
+                val posted = main.post {
+                    val current = request == generation && active && created
+                    if (result != null) {
                         try {
-                            if (request != generation || !active || !created) return@Runnable
-                            if (result != null) {
-                                surface.setChildSurfacePackage(result)
-                                message.setVisibility(View.GONE)
-                            } else {
-                                message.setVisibility(View.VISIBLE)
-                                message.setText(
-                                    if ("WAITING" == status) R.string.qs_preview_loading
-                                    else R.string.qs_preview_unavailable
-                                )
+                            transferPreview(result, current, { it.release() }) {
+                                surface.setChildSurfacePackage(it)
                             }
-                        } finally {
-                            if (result != null) result.release()
+                            if (current) message.visibility = View.GONE
+                            return@post
+                        } catch (_: RuntimeException) {
+                            // 描画先が先に破棄された場合も、未移譲のパッケージだけを解放する。
                         }
                     }
-                )
+                    if (current) {
+                        message.visibility = View.VISIBLE
+                        message.setText(
+                            if ("WAITING" == status) R.string.qs_preview_loading
+                            else R.string.qs_preview_unavailable
+                        )
+                    }
+                }
+                if (!posted) result?.release()
             }
         )
     }

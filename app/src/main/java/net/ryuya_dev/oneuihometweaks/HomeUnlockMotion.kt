@@ -13,7 +13,7 @@ import java.util.WeakHashMap
 import net.ryuya_dev.oneuihometweaks.compat.DexRuntimeCache
 import java.lang.reflect.Modifier
 
-/** A visual adjustment to the existing post-authentication Launcher transition. */
+/** 認証完了後のホーム遷移の見た目を調整する。 */
 internal class HomeUnlockMotion {
     private data class Pending(
         val generation: UnlockLogicRuntime.Generation, val duration: Long, val expires: Long,
@@ -51,9 +51,11 @@ internal class HomeUnlockMotion {
                 36 -> stockWallpaper = Android16UnlockWallpaper.install(loader) { enabled }
                 37 -> wallpaper = HomeUnlockWallpaper.install(loader)
             }
-            // Launcher code is replaced as a whole generation by API 102.
+            // API 102 によりホームのコードは世代単位で更新される。
             HookEntry.log("HOME_UNLOCK_MOTION_READY")
             true
+        } catch (pending: DexRuntimeCache.PendingDiscoveryException) {
+            throw pending
         } catch (error: Exception) {
             HookEntry.log("HOME_UNLOCK_MOTION_UNAVAILABLE ${error.javaClass.simpleName}")
             false
@@ -76,7 +78,7 @@ internal class HomeUnlockMotion {
                 val root = rootView.get(param.thisObject) as? View ?: return
                 if (!eligible(root)) return
                 val generation = if (play == null) {
-                    // This stock path creates the animator inside a coroutine after its unlock checks.
+                    // 標準処理では解除判定後のコルーチン内でアニメーターが生成される。
                     if (animator.duration != SAMSUNG_DURATION || animator.startDelay < 0L) return
                     UnlockLogicRuntime.capture().also {
                         animator.duration = it.duration(UnlockLogicV1.HOME, 100L..850L)
@@ -157,6 +159,9 @@ internal class HomeUnlockMotion {
 
         fun discover(apk: String): Map<String, String?> =
             DexRuntimeCache.query(apk, HomeUnlockDiscovery.RULE, HomeUnlockDiscovery::resolve)
+
+        internal fun shouldEnable(unlockReady: Boolean, homeEnabled: Boolean, enabled: Boolean) =
+            unlockReady && homeEnabled && enabled
 
         fun usesLauncherOnly(): Boolean = Build.VERSION.SDK_INT in 35..36
 

@@ -121,6 +121,12 @@ See [repair contracts and diagnostic schema](home-layout-diagnostics.md). Keep n
 
 - [探索・保存・更新時の互換性](dexkit-compatibility.md)
 
+## DexKit プロファイルの更新
+
+原本は `app/src/dexkit/oneui-dexkit-profiles.json` にあります。原本を変更したときは、リポジトリ直下で `python3 tools/compact_dexkit.py` を実行し、`app/src/main/resources/dexkit/` の分割ファイルを更新します。表示された原本の SHA-256 を `app/build.gradle.kts` の `verifyDexKitProfiles` に、出力の SHA-256 を `DexKitConfig.PROFILE_HASH` に反映します。
+
+通常のビルドでは分割済みのファイルを使い、JVM 上で原本と出力のハッシュを検証します。出力はリソースの相対パス順に、UTF-8 のパス、ゼロバイト一つ、ファイル本体を連結して計算します。`DexKitProfilesTest` は原本と復元後の照合データを定義順に比較します。定義を追加・削除した場合は件数と対応する SDK・パッケージも確認してください。
+
 ## CPU・メモリ効率
 
 [変更内容と検証範囲](efficiency.md)を参照してください。
@@ -139,11 +145,11 @@ Android 16の従来のTaskリストと、SamsungのShellグループ取得を独
 
 対応するGalaxyで、One UIホームとSystemUIが読み込む解除アニメーションの実装は `app/src/main/java/net/ryuya_dev/oneuihometweaks/unlocklogic/SignedUnlockLogic.kt` にあります。補助クラスを追加するときも同じ `unlocklogic` 名前空間に入れてください。
 
-1. 解除アニメーションの実装を編集し、`versionCode` を上げます。
-2. 既存の配布鍵で署名したrelease APKを上書きします。動いている対象プロセスがAPKの差し替え通知を受け、次回の解除からその実装を使います。
-3. `adb logcat -s OneUIHomeTweaks:I` でOne UIホームの `UNLOCK_CODE_RELOADED` とSystemUIの `ONEUI_MODS_HOT_RELOAD` を確認します。
+1. One UIホームとSystemUIが、Vector の libxposed API 102 に対応した版を一度読み込んでいることを確認します。
+2. 実装を編集し、`versionCode` を上げ、既存の配布鍵で署名した release APK を上書きします。Vector が `onHotReloading` で旧世代を終了し、`onHotReloaded` で実行中のプロセスへ再接続します。
+3. `adb logcat -s OneUIHomeTweaks:I` で対象ごとに `ONEUI_MODS_HOT_RELOAD` の版番号と PID を確認します。更新前と同じ PID で新しい版が読み込まれたら、次回の解除で動作を確認します。
 
-One UIホームでは最初にこの読み込み口を有効にするときと、`UnlockLogicV1` の契約やSamsungへ接続するフックを変えたときに、ホームの再読み込みが必要です。開始済みの演出の完了は実行中の処理が管理します。読み込むコードはPackageManagerが管理する同じ配布署名のAPKに限定しています。
+アニメーションやホーム操作の途中で更新が見送られた場合は、操作が終わってから再試行します。初めて対応版を入れた場合は、対象プロセスを再起動してから確認してください。
 
 ### SystemUI の実行中コードを更新
 

@@ -24,7 +24,7 @@ import kotlin.jvm.JvmStatic
 import kotlin.math.log
 import kotlin.math.max
 
-/* Sound Assistant's dynamically loaded panel, inside SystemUI only. */
+/* SystemUI 内で動的に読み込まれる Sound Assistant のパネルだけを扱う。 */
 class VolumeStarHooks(private val onReady: () -> Unit) {
     @Volatile private var pluginLoader: ClassLoader? = null
     private val blurDepth: ThreadLocal<Int?>? = ThreadLocal.withInitial<Int?>(Supplier { 0 })
@@ -91,17 +91,19 @@ class VolumeStarHooks(private val onReady: () -> Unit) {
     @Synchronized
     private fun bindPlugin(ctx: Context, loader: ClassLoader) {
         if (loader === pluginLoader) return
-        // Sound Assistant can replace its plugin without restarting SystemUI.
+        // SystemUI の再起動なしにプラグインが入れ替わる場合がある。
         pluginLoader = loader
         installed.forEach { it?.unhook() }
         installed.clear()
         plugin = WeakReference(null)
         reconfigure = null
         failureDetail = null
-        try {
-            attach(ctx, loader)
-        } catch (error: Throwable) {
-            fail(error, loader)
+        DiscoveryRetryRunner.feature("VOLUMESTAR", onFailure = { fail(it, loader) }) {
+            synchronized(this) {
+                if (loader !== pluginLoader) return@feature false
+                attach(ctx, loader)
+                true
+            }
         }
     }
 
@@ -224,7 +226,7 @@ class VolumeStarHooks(private val onReady: () -> Unit) {
             "VolumeStar foreground missing"
         }
 
-        // Undo actual compiled callsites, including obfuscated ones; exclude cover display paths.
+        // カバー画面を除き、難読化されたものを含む実際の呼び出し元の最適化を解除する。
         var barConstructor: Constructor<*>? = null
         val barName = proof["bar"]
         if (barName != null) {
@@ -269,7 +271,7 @@ class VolumeStarHooks(private val onReady: () -> Unit) {
                                     else "volume_star_on_primary_color_white")
                                 else VolumeStarHooks.COLORS!!.get(key)
                             if (name == null)
-                                return // Warning and unrelated colors retain native behavior.
+                                return // 警告など対象外の色は標準動作を維持する。
 
                             val cfg = Configuration(ctx.getResources().getConfiguration())
                             cfg.uiMode =

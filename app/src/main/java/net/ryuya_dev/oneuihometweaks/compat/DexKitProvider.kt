@@ -10,9 +10,8 @@ import android.os.*
 import net.ryuya_dev.oneuihometweaks.BackgroundExecutors
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-import org.json.JSONObject
 
-/** Fixed, module-owned target list. External callers cannot supply APK paths or queries. */
+/** 対象はモジュールで固定し、外部から APK パスやクエリを指定させない。 */
 class DexKitProvider : ContentProvider() {
     private val worker = BackgroundExecutors.serial("DexKitFirstStartup")
     private val results = ConcurrentHashMap<String, Pair<String, GenerationStore.Result>>()
@@ -24,14 +23,6 @@ class DexKitProvider : ContentProvider() {
         worker.execute { refresh() }
         return true
     }
-
-    private fun catalog(): JSONObject =
-        DexKitProvider::class
-            .java
-            .classLoader!!
-            .getResourceAsStream("oneui-dexkit-profiles.json")!!
-            .bufferedReader()
-            .use { JSONObject(it.readText()) }
 
     private fun identity(pkg: String): Pair<String, List<File>>? =
         try {
@@ -61,71 +52,71 @@ class DexKitProvider : ContentProvider() {
         for (pkg in DexKitConfig.TARGETS) {
             if (pkg !in DexKitConfig.PROFILE_PACKAGES[Build.VERSION.SDK_INT].orEmpty()) continue
             val (generation, files) = identity(pkg) ?: continue
-            if (results[pkg]?.first == generation || generation in pending) continue
-            val store = GenerationStore(File(context!!.filesDir, "dexkit-bindings/$pkg"))
-            val cached = store.readExisting(generation)
-            if (cached != null) {
-                results[pkg] = generation to cached
-                store.pruneExcept(setOf(generation))
-                continue
-            }
-            if (!pending.add(generation)) continue
-            worker.execute {
-                try {
-                    val result =
-                        store.readOrExplore(generation) {
-                            discoveryStarts.incrementAndGet()
-                            val output = linkedMapOf<String, String?>()
-                            val systemUi = pkg == "com.android.systemui"
-                            if (systemUi) {
-                                val proof = runCatching {
-                                    DexKitNative.load()
-                                    DexKitBridge.create(files.first().path).use { bridge ->
-                                        bridge.setThreadNum(2)
-                                        ClockDateDiscovery.resolve(bridge)
-                                    }
-                                }.getOrDefault(false)
-                                output[ClockDateDiscovery.PROOF] = proof.toString()
-                            }
-                            val profiles = catalog().getJSONArray("profiles")
-                            var matchedProfile = false
-                            for (i in 0 until profiles.length()) {
-                                val profile = profiles.getJSONObject(i)
-                                if (
-                                    profile.getString("package") != pkg ||
-                                        profile.getInt("sdk") != Build.VERSION.SDK_INT
-                                )
-                                    continue
-                                // A profile describes the complete base APK. A previously unknown
-                                // split is not guessed; its classes remain on their existing
-                                // guards.
-                                val resolved = if (systemUi) {
-                                    runCatching { DexKitEngine.explore(files.first(), profile) }.getOrElse {
-                                        DexKitConfig.CLASSES_BY_TARGET[pkg].orEmpty().associate { "C:$it" to null }
-                                    }
-                                } else DexKitEngine.explore(files.first(), profile)
-                                for ((key, value) in resolved) {
-                                    if (!output.containsKey(key)) output[key] = value
-                                    else if (output[key] != value) output[key] = null
-                                }
-                                matchedProfile = true
-                            }
-                            check(systemUi || matchedProfile) { "No reviewed Android profile" }
-                            output
-                        }
-                    results[pkg] = generation to result
-                    store.pruneExcept(setOf(generation))
-                    context!!
-                        .contentResolver
-                        .notifyChange(
-                            Uri.parse("content://${context!!.packageName}.dexkit/ready"),
-                            null,
-                        )
-                } finally {
-                    pending.remove(generation)
+            val app = context ?: return
+            if (results[pkg]?.first == generation || !pending.add(generation)) continue
+            fun finish(result: GenerationStore.Result) {
+                results[pkg] = generation to result
+                pending.remove(generation)
+                runCatching {
+                    app.contentResolver.notifyChange(Uri.parse("content://${app.packageName}.dexkit/ready"), null)
                 }
             }
+            try {
+                worker.execute {
+                    // 既存ファイルの読込、排他、マーカー、同期書込の失敗も終端結果として通知する。
+                    var result = GenerationStore.Result("failed")
+                    try {
+                        result = GenerationStore.guarded {
+                            val store = GenerationStore(File(app.filesDir, "dexkit-bindings/$pkg"))
+                            val current = store.readExisting(generation) ?: store.readOrExplore(generation) {
+                                discoveryStarts.incrementAndGet()
+                                explore(pkg, files.first())
+                            }
+                            runCatching { store.pruneExcept(setOf(generation)) }
+                            current
+                        }
+                    } finally {
+                        finish(result)
+                    }
+                }
+            } catch (_: RuntimeException) {
+                finish(GenerationStore.Result("failed"))
+            }
         }
+    }
+
+    private fun explore(pkg: String, apk: File): Map<String, String?> {
+        val profiles = DexKitProfiles.load(Build.VERSION.SDK_INT, pkg)
+        val output = linkedMapOf<String, String?>()
+        val systemUi = pkg == "com.android.systemui"
+        fun unavailable() = DexKitConfig.CLASSES_BY_TARGET[pkg].orEmpty().associate { "C:$it" to null }
+        // 同じ基本 APK の時計判定と全プロファイルでブリッジを共有する。
+        try {
+            DexKitNative.load()
+            DexKitBridge.create(apk.path).use { bridge ->
+                bridge.setThreadNum(2)
+                if (systemUi) {
+                    output[ClockDateDiscovery.PROOF] =
+                        runCatching { ClockDateDiscovery.resolve(bridge) }.getOrDefault(false).toString()
+                }
+                if (profiles.isEmpty()) return output
+                val hash = DexKitEngine.apkDigest(apk)
+                for (profile in profiles) {
+                    val resolved = if (systemUi) {
+                        runCatching { DexKitEngine.explore(bridge, hash, profile) }.getOrElse { unavailable() }
+                    } else DexKitEngine.explore(bridge, hash, profile)
+                    for ((key, value) in resolved) {
+                        if (!output.containsKey(key)) output[key] = value
+                        else if (output[key] != value) output[key] = null
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            if (!systemUi) throw error
+            output.putIfAbsent(ClockDateDiscovery.PROOF, "false")
+            if (profiles.isNotEmpty()) output.putAll(unavailable())
+        }
+        return output
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
@@ -183,7 +174,7 @@ class DexKitProvider : ContentProvider() {
         }
     }
 
-    /** Only fixed feature families and installed target APK paths can own a cache entry. */
+    /** 登録済みの機能とインストール済みの対象 APK に限ってキャッシュを許可する。 */
     private fun feature(method: String, request: Bundle): Bundle {
         val rule = checkNotNull(request.getString("rule"))
         require(rule.length <= 4096 && DexKitConfig.FEATURE_PREFIXES.any { rule.startsWith(it) }) {

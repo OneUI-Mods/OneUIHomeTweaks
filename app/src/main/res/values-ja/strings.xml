@@ -5,7 +5,6 @@
   <string name="master">変更を有効にする</string>
   <string name="master_note">停止中 · 純正の動作に戻しています（設定は保持）</string>
   <string name="home_labels">ホームのアプリ名</string>
-  <string name="status_bar">ホームのステータスバー</string>
   <string name="drawer_labels">ドロワーのアプリ名</string>
   <string name="volume_theme">音量パネルの表示</string>
   <string name="mode_auto">自動（壁紙の色情報）</string>
@@ -20,8 +19,6 @@
   <string name="page_note">スワイプに合わせて、ホームのページ位置を壁紙に伝えます。</string>
   <string name="live_preview">ライブ壁紙のプレビュー</string>
   <string name="preview_note">「壁紙とスタイル」でライブ表示を使います。壁紙とスタイルのスコープが必要です。</string>
-  <string name="save">保存して反映</string>
-  <string name="saved">設定を保存しました。</string>
   <string name="normal_no_restart">通常の設定変更は再起動不要です。モジュールの導入・更新後は適用先のプロセスを起動し直してください。</string>
   <string name="restart_home">ホームを再起動</string>
   <string name="restart_busy">再起動中…</string>
@@ -37,10 +34,8 @@
   <string name="follow_system">OSの言語に従う</string>
   <string name="licenses">ライセンス</string>
   <string name="license_title">オープンソースライセンス</string>
-  <string name="own_license">アプリのライセンス（MIT）</string>
   <string name="close">閉じる</string>
   <string name="back">戻る</string>
-  <string name="status_title">フックの状態</string>
   <string name="status_active">稼働中</string>
   <string name="status_off">無効</string>
   <string name="status_unconfirmed">フック未確認</string>
@@ -50,9 +45,10 @@
   <string name="status_unused">未使用</string>
   <string name="status_help">未確認の場合はVectorでモジュールを有効化し、必要なアプリをスコープに設定して、そのプロセスを起動し直してください。管理アプリのインストールだけではフックは動きません。</string>
   <string name="clear_guard">クラッシュ保護を解除</string>
-  <string name="clear_guard_note">rootでこのモジュールの保護ファイルだけを削除します。原因を確認してから、停止したプロセスを起動し直してください。</string>
+  <string name="clear_guard_note">解除情報を端末に保存し、Vector に同期します。root が使える場合はこのモジュールの保護ファイルだけを削除します。原因を確認してから対象プロセスを起動し直してください。</string>
   <string name="guard_reset_done">保護を解除しました。対象プロセスを起動し直すと再試行します。</string>
-  <string name="guard_reset_failed">保護を解除できませんでした。root権限を確認してください。</string>
+  <string name="guard_reset_failed">保護の解除を完了できませんでした。空き容量と Vector の接続を確認して再試行してください。</string>
+  <string name="guard_reset_pending">端末に解除情報を保存しました。Vector への再接続時にシステムフレームワークへの同期を再試行します。</string>
   <string name="help_text">アニメーション倍率の入力には「設定」も対象に追加します。必要なスコープ：文字色・アプリ履歴・ページ通知はOne UI Home、音量・クイックパネルはSystem UI、プレビューは壁紙とスタイルです。\n\n確認環境：SM-S948Q、Android 16、One UI Home 17.5.03.27、Vector 2.2。構造が確認できない機能は適用しません。Android 17は専用の互換処理を使います。それ以降の版は再調査が必要です。\n\nホームの自動色は壁紙の黒文字ヒントに従います。色通知がない画像変更は検出できません。\n\n連続した不安定な起動ではフックを停止します。Vector自体の障害や、アプリが接続される前の障害を防ぐ機能ではありません。</string>
   <string name="status_details">詳細</string>
   <string name="scope_home">One UI Home</string>

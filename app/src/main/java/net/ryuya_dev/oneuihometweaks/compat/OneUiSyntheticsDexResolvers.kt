@@ -248,6 +248,7 @@ internal object OneUiSyntheticsDexResolvers {
                 out
             }
         }.onFailure {
+            if (it is DexRuntimeCache.PendingDiscoveryException) throw it
             HookEntry.log("QUICKPANEL_A17_DEXKIT_UNAVAILABLE ${it.javaClass.simpleName}: ${it.message}")
         }.getOrNull() ?: return null
 
@@ -350,6 +351,7 @@ internal object OneUiSyntheticsDexResolvers {
                 out
             }
         }.onFailure {
+            if (it is DexRuntimeCache.PendingDiscoveryException) throw it
             HookEntry.log("STOCK_SURFACE_ANIM_DEXKIT_UNAVAILABLE ${it.javaClass.simpleName}: ${it.message}")
         }.getOrNull() ?: return null
 
@@ -385,6 +387,7 @@ internal object OneUiSyntheticsDexResolvers {
                 mapOf("displayId" to method)
             }
         }.onFailure {
+            if (it is DexRuntimeCache.PendingDiscoveryException) throw it
             HookEntry.log("SHADE_GRAPHICS_TRIM_DEXKIT_UNAVAILABLE ${it.javaClass.simpleName}: ${it.message}")
         }.getOrNull() ?: return null
 
@@ -524,6 +527,7 @@ internal object OneUiSyntheticsDexResolvers {
                 out
             }
         }.onFailure {
+            if (it is DexRuntimeCache.PendingDiscoveryException) throw it
             HookEntry.log("LAUNCHER_SYNTHETICS_DEXKIT_UNAVAILABLE ${it.javaClass.simpleName}: ${it.message}")
         }.getOrNull() ?: return null
 

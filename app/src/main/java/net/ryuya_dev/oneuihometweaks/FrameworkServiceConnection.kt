@@ -10,7 +10,7 @@ import io.github.libxposed.service.XposedServiceHelper
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** App-side API 102 handshake. Hook configuration and scope stay on their existing paths. */
+/** アプリ側の API 102 接続を管理する。フックの設定と適用範囲は従来の経路を使う。 */
 object FrameworkServiceConnection {
     private const val TAG = "OneUIModsBinder"
     private val registered = AtomicBoolean()
@@ -27,9 +27,9 @@ object FrameworkServiceConnection {
             object : XposedServiceHelper.OnServiceListener {
                 override fun onServiceBind(service: XposedService) {
                     current.set(service)
-                    // The listener can run inside Vector's provider.call. Return immediately;
-                    // remote metadata reads must not delay the daemon's delivery reply.
+                    // Vector の Provider 呼び出し中に通知される場合があるため、リモート照会はワーカーに移す。
                     worker.execute {
+                        syncGuardReset(context)
                         try {
                             val api = service.apiVersion
                             val framework = service.frameworkName
@@ -52,19 +52,20 @@ object FrameworkServiceConnection {
         )
     }
 
-    /** `system_server` 等から非 root で参照できるよう、解除エポックを RemotePreferences へ同期保存する。 */
-    fun publishGuardResetEpoch(epoch: Long) {
-        if (epoch <= 0L) return
-        worker.execute {
-            try {
-                val service = current.get() ?: return@execute
-                service.getRemotePreferences(ConfigProvider.GUARD_REMOTE_GROUP)
-                    .edit()
-                    .putLong(ConfigProvider.GUARD_RESET_EPOCH, epoch)
-                    .commit()
-            } catch (error: RuntimeException) {
-                Log.w(TAG, "Failed to publish guard reset epoch", error)
-            }
+    /** 設定画面のワーカーと再接続時の再送を直列化し、古い値で上書きしない。 */
+    @Synchronized
+    internal fun syncGuardReset(context: Context): Boolean {
+        return try {
+            val epoch = ConfigProvider.pendingReset(context)
+            if (epoch == 0L) return true
+            val service = current.get() ?: return false
+            val saved = service.getRemotePreferences(ConfigProvider.GUARD_REMOTE_GROUP)
+                .edit().putLong(ConfigProvider.GUARD_RESET_EPOCH, epoch).commit()
+            if (saved) ConfigProvider.markResetSynced(context, epoch)
+            saved
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Failed to publish guard reset epoch", error)
+            false
         }
     }
 

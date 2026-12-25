@@ -22,7 +22,7 @@ import android.view.View
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 
-/** A bounded Samsung minimum-rate request for active UI on the built-in display. */
+/** 内蔵画面の操作中だけ Samsung の最低リフレッシュレートを一時的に要求する。 */
 internal class InteractionRefresh(private val app: Application, private val home: Boolean) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = BackgroundExecutors.serial("OneUiInteractionRefresh")
@@ -45,27 +45,29 @@ internal class InteractionRefresh(private val app: Application, private val home
     }
 
     private fun install(loader: ClassLoader) {
-        val callback = object : ModernHook.Callback() {
-            override fun beforeHookedMethod(param: ModernHook.Param) {
-                if (!allowed) return
-                val view = if (home) {
-                    val activity = param.thisObject as? Activity ?: return
-                    if (activity.javaClass.name !in HOME_ACTIVITIES || !activity.hasWindowFocus()) return
-                    activity.window.peekDecorView()
-                } else param.thisObject as? View
-                if (view?.display?.displayId != Display.DEFAULT_DISPLAY) return
-                val event = param.args[0] as? MotionEvent ?: return
-                when (event.actionMasked) {
+        val target = if (home) Activity::class.java
+            else Class.forName("com.android.systemui.shade.NotificationShadeWindowView", false, loader)
+        val dispatch = target.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java)
+        ModernHook.aroundMethod(dispatch) { chain ->
+            if (!allowed) return@aroundMethod chain.proceed()
+            val view = if (home) {
+                val activity = chain.thisObject as? Activity ?: return@aroundMethod chain.proceed()
+                if (activity.javaClass.name !in HOME_ACTIVITIES || !activity.hasWindowFocus()) {
+                    return@aroundMethod chain.proceed()
+                }
+                activity.window.peekDecorView()
+            } else chain.thisObject as? View
+            if (view?.display?.displayId == Display.DEFAULT_DISPLAY) {
+                when ((chain.getArg(0) as? MotionEvent)?.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> pulse(TOUCH_MS)
                     MotionEvent.ACTION_UP -> pulse(TOUCH_TAIL_MS)
                     MotionEvent.ACTION_CANCEL -> stop()
                 }
             }
+            chain.proceed()
         }
 
         if (home) {
-            val dispatch = Activity::class.java.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java)
-            ModernHook.hookMethod(dispatch, callback)
             ModernHook.hookMethod(
                 Activity::class.java.getDeclaredMethod("onWindowFocusChanged", Boolean::class.javaPrimitiveType),
                 object : ModernHook.Callback() {
@@ -84,9 +86,6 @@ internal class InteractionRefresh(private val app: Application, private val home
                     }
                 },
             )
-        } else {
-            val shade = Class.forName("com.android.systemui.shade.NotificationShadeWindowView", false, loader)
-            ModernHook.hookMethod(shade.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java), callback)
         }
 
         val settings = object : ContentObserver(main) {
@@ -152,8 +151,7 @@ internal class InteractionRefresh(private val app: Application, private val home
     }
 
     private fun pulse(duration: Long) {
-        // The thermal state is read on the worker when the token is requested. A registered thermal
-        // listener stays referenced by its binder stub after removal and kept retired generations alive.
+        // 温度監視を解除しても Binder に旧世代が残るため、トークン要求時にワーカーで温度を読む。
         if (!allowed) return
         val now = SystemClock.uptimeMillis()
         deadline = maxOf(deadline, now + duration)
@@ -189,7 +187,7 @@ internal class InteractionRefresh(private val app: Application, private val home
                 active = null
             }
         } catch (error: Exception) {
-            // Keep a token whose release failed so a subsequent adjustment can retry it.
+            // 解放に失敗したトークンは次の調整時に再試行できるよう保持する。
             if (active == null) unavailable = true
             HookEntry.log("INTERACTION_REFRESH_FAILED ${app.packageName} ${error.javaClass.simpleName}")
         }

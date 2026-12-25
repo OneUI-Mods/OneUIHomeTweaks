@@ -1,3 +1,4 @@
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins { id("com.android.application") }
@@ -34,8 +35,8 @@ android {
         applicationId = "net.ryuya_dev.oneuihometweaks"
         minSdk = 35
         targetSdk = 37
-        versionCode = 426
-        versionName = "0.21.359"
+        versionCode = 427
+        versionName = "0.21.360"
         ndk {
             // Galaxy 実機は 64bit arm64-v8a 専用のため不要 ABI（libdexkit 等）を除外して APK を軽量化
             abiFilters += "arm64-v8a"
@@ -363,7 +364,7 @@ android {
 }
 
 dependencies {
-    implementation("dev.ryuya.xposedkit:xposed-runtime-kit:0.2.1")
+    implementation("dev.ryuya.xposedkit:xposed-runtime-kit:0.2.2")
     implementation("org.luckypray:dexkit:2.3.1")
     implementation("io.github.libxposed:service:102.0.0")
 
@@ -371,6 +372,7 @@ dependencies {
     implementation("org.smali:dexlib2:2.5.2")
     implementation("com.google.android.material:material:1.14.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
 }
 
 val exportRuntimeComponents =
@@ -448,3 +450,39 @@ val dependencyLicenses =
     }
 
 tasks.named("preBuild").configure { dependsOn(dependencyLicenses) }
+
+// 配布用の分割ファイルは標準の main/resources に置き、原本は単体テストだけに渡す。
+android.sourceSets.getByName("test").resources.directories.add(file("src/dexkit").absolutePath)
+
+val verifyDexKitProfiles = tasks.register("verifyDexKitProfiles") {
+    val source = file("src/dexkit/oneui-dexkit-profiles.json")
+    val resources = file("src/main/resources")
+    val profiles = resources.resolve("dexkit")
+    val config = file("src/main/java/net/ryuya_dev/oneuihometweaks/compat/DexKitConfig.kt")
+    inputs.files(source, config, rootProject.file("tools/compact_dexkit.py"))
+    inputs.dir(profiles)
+    doLast {
+        fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+        val digest = MessageDigest.getInstance("SHA-256")
+        check(digest.digest(source.readBytes()).hex() ==
+            "5fefb5d1e6152a8f20e14b750403dc5c6328845b7542d01b8ecab21ba86319ec") {
+            "DexKit 原本の変更後は tools/compact_dexkit.py で再生成して両ハッシュを更新してください"
+        }
+        val files = profiles.walkTopDown().filter { it.isFile && it.extension == "json" }
+            .associateBy { it.relativeTo(resources).invariantSeparatorsPath }.toSortedMap()
+        check(files.size == 10 && !resources.resolve(source.name).exists())
+        for ((path, profile) in files) {
+            digest.update(path.toByteArray(Charsets.UTF_8))
+            digest.update(0.toByte())
+            digest.update(profile.readBytes())
+        }
+        val hash = digest.digest().hex()
+        check(config.readText().contains("const val PROFILE_HASH = \"$hash\"")) {
+            "DexKit 分割ファイルと PROFILE_HASH が一致しません"
+        }
+    }
+}
+
+tasks.matching {
+    it.name == "preBuild" || it.name.endsWith("JavaRes") || it.name.endsWith("JavaResource")
+}.configureEach { dependsOn(verifyDexKitProfiles) }

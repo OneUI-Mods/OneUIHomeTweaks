@@ -36,7 +36,7 @@ import kotlin.jvm.JvmStatic
 import kotlin.math.log
 import kotlin.math.round
 
-/* Projects native DIY icon coordinates without changing widgets, DIY mode, or stored positions. */
+/* ウィジェット、DIY モード、保存位置を変えずにアイコンの表示座標を補正する。 */
 class DiyGridBridge {
     internal var widgetPlacementGuard: DiyWidgetPlacementGuard? = null
     private val main: Handler = Handler(Looper.getMainLooper())
@@ -45,6 +45,45 @@ class DiyGridBridge {
         WeakHashMap<Any?, DiyGridBridge.State?>()
     private val layouts: MutableMap<ViewGroup?, DiyGridBridge.State?> =
         WeakHashMap<ViewGroup?, DiyGridBridge.State?>()
+    /** アプリやフォルダーなど実クラスごとに解決し、描画中のキー文字列生成を避ける。 */
+    private class Accessor(private val name: String, private vararg val signature: Class<*>?) {
+        private val resolved = IdentityHashMap<Class<*>, Method>()
+        private var generation = -1L
+
+        fun method(owner: Any): Method {
+            val epoch = DexSymbols.generation
+            if (epoch != generation) {
+                resolved.clear()
+                generation = epoch
+            }
+            val actual = owner.javaClass
+            resolved[actual]?.let { return it }
+            var type: Class<*>? = actual
+            while (type != null) {
+                try {
+                    val method = type.compatibleDeclaredMethod(name, *signature).apply { isAccessible = true }
+                    resolved[actual] = method
+                    return method
+                } catch (_: NoSuchMethodException) {
+                    type = type.superclass
+                }
+            }
+            throw NoSuchMethodException("${actual.name}#$name")
+        }
+    }
+
+    private val itemId = Accessor("getId")
+    private val pageId = Accessor("getPageId")
+    private val spanX = Accessor("getSpanX")
+    private val spanY = Accessor("getSpanY")
+    private val portX = Accessor("getPortX")
+    private val portY = Accessor("getPortY")
+    private val landscape = Accessor("getLand")
+    private val scale = Accessor("getScale")
+    private val padding = Accessor("getInnerPadding", Point::class.java)
+    private val childById = Accessor("getChildWithId", Int::class.javaPrimitiveType)
+    private val setup = Accessor("setup", Point::class.java, Float::class.javaPrimitiveType)
+    private val getters = mutableMapOf<String, Accessor>()
     private val methods: MutableMap<String?, Method?> = HashMap<String?, Method?>()
     private val moveRemainders: MutableMap<Any?, PointF?> = WeakHashMap<Any?, PointF?>()
     private val pageLayoutChanges =
@@ -228,7 +267,7 @@ class DiyGridBridge {
                     false,
                 ),
             )
-        // Only x/y are supplied. Native history and repository persistence own every write.
+        // 渡すのは座標だけで、履歴と永続化は標準処理に任せる。
         call(
             owner!!,
             "updateFreeGridProperty",
@@ -309,7 +348,7 @@ class DiyGridBridge {
         report("loading")
         val host = view.getContext()
         val loader = view.javaClass.getClassLoader()
-        // DEX inspection and deoptimization must not block Launcher startup or a touch callback.
+        // ホーム起動とタッチ処理を止めないよう、DEX の検証と最適化解除は別スレッドで行う。
         Thread(
                 Runnable {
                     try {
@@ -395,7 +434,7 @@ class DiyGridBridge {
                                 false,
                                 loader,
                             )
-                        // Resolve the complete edit contract before installing any editing hook.
+                        // 編集フックを登録する前にすべての編集契約を検証する。
                         val prepare = layout.compatibleDeclaredMethod("prepareSyncPosition", frame)
                         val sync = layout.compatibleDeclaredMethod("syncPosition", frame)
                         val translate =
@@ -471,14 +510,7 @@ class DiyGridBridge {
                                                     moveRemainders.getOrDefault(control, PointF())
                                                 val requested: PointF?
                                                 if (isSync) {
-                                                    // Native getTargetPosition truncates to int.
-                                                    // Read its verified
-                                                    // float
-                                                    // inputs so repeated moves of less than one
-                                                    // pixel are not
-                                                    // discarded
-                                                    // when the control frame is snapped back onto a
-                                                    // cell.
+                                                    // 標準の getTargetPosition は整数に切り捨てるため、浮動小数点の入力から移動量を求めて微小な動きを残す。
                                                     val diff: PointF? =
                                                         targetDiff.get(control) as PointF?
                                                     val handle: View? =
@@ -535,11 +567,7 @@ class DiyGridBridge {
                                                         call(lp, "getScale"),
                                                     )
                                                     target!!.requestLayout()
-                                                    // Keep the native edit frame on the icon. Carry
-                                                    // sub-cell pointer
-                                                    // motion
-                                                    // forward so small MOVE events can still cross
-                                                    // a cell boundary.
+                                                    // 編集枠はアイコンに合わせ、セル未満の移動量を次のイベントに引き継ぐ。
                                                     if (isSync || JavaBoolean.TRUE == p.args[3])
                                                         call(
                                                             owner,
@@ -582,7 +610,7 @@ class DiyGridBridge {
                                         try {
                                             val desired: Point? = p.args[1] as Point?
                                             if (desired!!.x == -1 || desired!!.y == -1)
-                                                return // Native sentinel.
+                                                return // 標準処理の番兵値。
 
                                             val state = states.get(p.thisObject)
                                             if (state == null || !state.valid()) return
@@ -660,9 +688,7 @@ class DiyGridBridge {
                                 },
                             ),
                         )
-                        // Install observers before coordinate hooks; until ready=true every getter
-                        // stays
-                        // native.
+                        // 座標フックより先に監視を開始する。準備が完了するまで各取得処理は標準値を返す。
                         hooks.add(
                             ModernHook.hookMethod(
                                 create,
@@ -683,11 +709,7 @@ class DiyGridBridge {
                                 },
                             ),
                         )
-                        // The coordinate projection is visible ONLY inside verified, read-only UI
-                        // consumers.
-                        // Repository writes, migrations, orientation sanitizers and serialization
-                        // retain
-                        // raw coordinates.
+                        // 座標の補正は検証済みの表示処理に限定し、保存、移行、向きの補正、直列化では元の座標を保つ。
                         hooks.add(
                             ModernHook.hookMethod(
                                 layout.compatibleDeclaredMethod(
@@ -895,26 +917,15 @@ class DiyGridBridge {
                 for ((id, reference) in ArrayList(state.models.entries)) {
                     val model = reference?.get() ?: continue
                     if (!eligible(model)) continue
-                    val child =
-                        call(
-                            layout,
-                            "getChildWithId",
-                            arrayOf<Class<*>?>(Int::class.javaPrimitiveType),
-                            id,
-                        )
+                    val child = childById.method(layout).invoke(layout, id)
                     if (child !is View || child.getParent() !== layout) continue
                     val slot: GridSnapPlan.Slot? = if (use) state.position(model, layout, child) else null
                     val point: Point? =
                         if (slot == null) Point(number(model, "getX"), number(model, "getY"))
                         else Point(slot.x, slot.y)
                     // 表示位置と編集座標が一致するよう、標準のレイアウトパラメーターを更新する。
-                    call(
-                        child.getLayoutParams(),
-                        "setup",
-                        arrayOf<Class<*>?>(Point::class.java, Float::class.javaPrimitiveType),
-                        point,
-                        call(model, "getScale"),
-                    )
+                    val params = child.layoutParams
+                    setup.method(params).invoke(params, point, call(model, "getScale"))
                     child.requestLayout()
                     if (slot != null) count++
                 }
@@ -934,7 +945,7 @@ class DiyGridBridge {
         }
     }
 
-    /** Only our read-only retry uses the native home-context option; host reads are untouched. */
+    /** ホームのコンテキストは読み取り専用の再試行時だけ指定し、ホストの呼び出しは変えない。 */
     private fun installHomeGeometryReads(vm: Class<*>, geometry: Method) {
         val staged = ArrayList<ModernHook.Handle>()
         try {
@@ -1021,6 +1032,7 @@ class DiyGridBridge {
     }
 
     private inner class State(owner: Any?, layout: ViewGroup) {
+        private val preview = owner?.javaClass?.compatibleDeclaredField("isPreview")?.apply { isAccessible = true }
         @JvmField val vm: WeakReference<Any?>
         @JvmField val context: WeakReference<Context?>
         @JvmField var viewport: WeakReference<ViewGroup?> = WeakReference<ViewGroup?>(null)
@@ -1115,9 +1127,7 @@ class DiyGridBridge {
                         View.LAYOUT_DIRECTION_LTR)
             )
                 return false
-            val preview = owner.javaClass.compatibleDeclaredField("isPreview")
-            preview.setAccessible(true)
-            return !preview.getBoolean(owner) && geometryFitsViewport()
+            return preview?.getBoolean(owner) == false && geometryFitsViewport()
         }
 
         @Throws(ReflectiveOperationException::class)
@@ -1162,8 +1172,7 @@ class DiyGridBridge {
                         try {
                             val source = nextGeometry
                             geometryReadOwner = owner
-                            // Native data equality includes padding and style; viewport changes
-                            // also invalidate the cached result. Keep only a successful retry.
+                            // 余白とスタイルを含む標準データや表示領域が変われば無効にし、再試行の成功結果だけを保持する。
                             val recovered =
                                 if (
                                     source == recoverySource &&
@@ -1230,22 +1239,16 @@ class DiyGridBridge {
         fun source(model: Any): GridSnapPlan.Item? {
             val spanX = number(model, "getSpanX")
             val spanY = number(model, "getSpanY")
-            val padding: Point? =
-                call(
-                    geometry!!,
-                    "getInnerPadding",
-                    arrayOf<Class<*>?>(Point::class.java),
-                    Point(spanX, spanY),
-                )
-                    as Point?
+            val data = requireNotNull(geometry)
+            val inner = padding.method(data).invoke(data, Point(spanX, spanY)) as Point
             return GridSnapPlan.Item(
                 number(model, "getId"),
                 number(model, "getPortX"),
                 number(model, "getPortY"),
                 spanX,
                 spanY,
-                offset!!.x + padding!!.x,
-                offset!!.y + padding!!.y,
+                offset!!.x + inner.x,
+                offset!!.y + inner.y,
             )
         }
 
@@ -1269,8 +1272,7 @@ class DiyGridBridge {
             val page = knownLayout ?: layouts.snapshotPairs().firstOrNull { (page, owner) ->
                 owner === this && page?.isAttachedToWindow == true && number(page, "getPageId") == pageId
             }?.first ?: return slot
-            val child = knownChild ?: call(page, "getChildWithId",
-                arrayOf<Class<*>?>(Int::class.javaPrimitiveType), current.id) as? View ?: return slot
+            val child = knownChild ?: childById.method(page).invoke(page, current.id) as? View ?: return slot
             return slot.takeIf {
                 placement.permitsGridProjection(page, child, current.id, Point(current.x, current.y), Point(it.x, it.y))
             }
@@ -1365,22 +1367,11 @@ class DiyGridBridge {
             for ((id, reference) in ArrayList(state.models.entries)) {
                 try {
                     val model = reference?.get() ?: continue
-                    val child =
-                        call(
-                            layout,
-                            "getChildWithId",
-                            arrayOf<Class<*>?>(Int::class.javaPrimitiveType),
-                            id,
-                        )
+                    val child = childById.method(layout).invoke(layout, id)
                     if (child !is View || child.getParent() !== layout) continue
                     val point = Point(number(model, "getX"), number(model, "getY"))
-                    call(
-                        child.getLayoutParams(),
-                        "setup",
-                        arrayOf<Class<*>?>(Point::class.java, Float::class.javaPrimitiveType),
-                        point,
-                        call(model, "getScale"),
-                    )
+                    val params = child.layoutParams
+                    setup.method(params).invoke(params, point, call(model, "getScale"))
                     child.requestLayout()
                 } catch (error: Throwable) {
                     HookEntry.log("DIY_GRID_RESTORE_UNAVAILABLE " + error)
@@ -1397,13 +1388,24 @@ class DiyGridBridge {
     }
 
     @Throws(ReflectiveOperationException::class)
-    private fun number(owner: Any, name: String?): Int {
+    private fun number(owner: Any, name: String): Int {
         return (call(owner, name) as Number).toInt()
     }
 
     @Throws(ReflectiveOperationException::class)
-    private fun call(owner: Any, name: String?): Any? {
-        return call(owner, name, arrayOfNulls<Class<*>>(0))
+    private fun call(owner: Any, name: String): Any? {
+        val accessor = when (name) {
+            "getId" -> itemId
+            "getPageId" -> pageId
+            "getSpanX" -> spanX
+            "getSpanY" -> spanY
+            "getPortX" -> portX
+            "getPortY" -> portY
+            "getLand" -> landscape
+            "getScale" -> scale
+            else -> getters.getOrPut(name) { Accessor(name) }
+        }
+        return accessor.method(owner).invoke(owner)
     }
 
     @Throws(ReflectiveOperationException::class)

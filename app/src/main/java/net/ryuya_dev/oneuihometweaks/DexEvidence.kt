@@ -14,7 +14,7 @@ import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.enums.StringMatchType
 import org.luckypray.dexkit.result.MethodData
 
-/** Call-graph proofs are explored once per APK generation; runtime reflection stays uncached. */
+/** 呼び出し関係の証拠は APK の世代ごとに一度だけ探索する。 */
 object DexEvidence {
     private fun cached(
         apk: String?,
@@ -32,7 +32,7 @@ object DexEvidence {
         }
 
     /**
-     * Preserve native overload and constructor expansion, not only the directly calling overload.
+     * 直接呼び出すメソッドに加えて、同名の多重定義とコンストラクターも展開する。
      */
     internal fun members(
         values: Map<String, String?>,
@@ -180,8 +180,7 @@ object DexEvidence {
 
     @JvmStatic
     fun deoptimizeLayoutCalls(apk: String, callerLoader: ClassLoader?, methods: List<Method>): Int {
-        // The callers live in two APKs. An invoke can reference a class that only the other
-        // APK's loader can resolve, so use the already verified declaring methods for the query.
+        // 呼び出し元は二つの APK にまたがるため、確認済みの宣言元から探索条件を作る。
         val targets = methods.map { it.declaringClass.name to it.name }.distinct()
         val values = cached(apk, DexKitConfig.LAYOUT_RULE + targets) { bridge ->
             records(targets.flatMap { (owner, method) -> callers(bridge, owner, method) })
@@ -293,61 +292,64 @@ object DexEvidence {
         check(result["verified"] == "true") { "Missing runtime scroll DEX contract" }
     }
 
-    @JvmStatic
-    fun verifyAndDeoptimize(apk: String?, loader: ClassLoader?) {
-        val values =
-            cached(apk, "settings-observer-v2") { bridge ->
-                val contract =
-                    DexSymbols.findClass(
-                            "com.honeyspace.sdk.source.GlobalSettingsDataSource",
-                            false,
-                            loader,
-                        )
-                        .name
-                val sources = bridge.findClass { matcher { interfaces { add(contract) } } }
-                check(sources.isNotEmpty() && sources.size <= 4) {
-                    "Ambiguous settings data source"
-                }
-                val names = sources.map { it.name }.toSet()
-                val related =
-                    bridge
-                        .findClass {}
-                        .filter { it.name in names || it.fields.any { f -> f.typeName in names } }
-                check(related.size <= 32) { "Ambiguous settings dependencies" }
-                val reads = sources.any {
-                    it.methods.any { m ->
-                        m.invokes.any { call ->
-                            call.className == "android.provider.Settings\$System" &&
-                                call.name == "getString"
-                        }
-                    }
-                }
-                val registers = related.any {
-                    it.methods.any { m ->
-                        m.invokes.any { call ->
-                            call.className == "android.content.ContentResolver" &&
-                                call.name == "registerContentObserver"
-                        }
-                    }
-                }
-                val observer = related.any {
-                    it.superClass?.name == "android.database.ContentObserver"
-                }
-                check(reads && registers && observer) {
-                    "Missing settings read/observer DEX evidence"
-                }
-                linkedMapOf<String, String?>().apply {
-                    DexRuntimeCache.putList(this, "classes", related.map { it.name }.sorted())
-                    put(
-                        "workspace",
-                        scrollVerified(
-                                bridge,
-                                "com.honeyspace.ui.honeypots.workspace.presentation.WorkspaceFastRecyclerView",
-                            )
-                            .toString(),
+    /** ホット更新時は旧世代にない探索結果をフック登録前に準備する。 */
+    internal fun settingsProof(apk: String?, loader: ClassLoader?): Map<String, String?> =
+        cached(apk, "settings-observer-v2") { bridge ->
+            val contract =
+                DexSymbols.findClass(
+                        "com.honeyspace.sdk.source.GlobalSettingsDataSource",
+                        false,
+                        loader,
                     )
+                    .name
+            val sources = bridge.findClass { matcher { interfaces { add(contract) } } }
+            check(sources.isNotEmpty() && sources.size <= 4) {
+                "Ambiguous settings data source"
+            }
+            val names = sources.map { it.name }.toSet()
+            val related =
+                bridge
+                    .findClass {}
+                    .filter { it.name in names || it.fields.any { f -> f.typeName in names } }
+            check(related.size <= 32) { "Ambiguous settings dependencies" }
+            val reads = sources.any {
+                it.methods.any { m ->
+                    m.invokes.any { call ->
+                        call.className == "android.provider.Settings\$System" &&
+                            call.name == "getString"
+                    }
                 }
             }
+            val registers = related.any {
+                it.methods.any { m ->
+                    m.invokes.any { call ->
+                        call.className == "android.content.ContentResolver" &&
+                            call.name == "registerContentObserver"
+                    }
+                }
+            }
+            val observer = related.any {
+                it.superClass?.name == "android.database.ContentObserver"
+            }
+            check(reads && registers && observer) {
+                "Missing settings read/observer DEX evidence"
+            }
+            linkedMapOf<String, String?>().apply {
+                DexRuntimeCache.putList(this, "classes", related.map { it.name }.sorted())
+                put(
+                    "workspace",
+                    scrollVerified(
+                            bridge,
+                            "com.honeyspace.ui.honeypots.workspace.presentation.WorkspaceFastRecyclerView",
+                        )
+                        .toString(),
+                )
+            }
+        }
+
+    @JvmStatic
+    fun verifyAndDeoptimize(apk: String?, loader: ClassLoader?) {
+        val values = settingsProof(apk, loader)
         workspaceVerified = values["workspace"] == "true"
         val methods =
             DexRuntimeCache.list(values, "classes").flatMap {

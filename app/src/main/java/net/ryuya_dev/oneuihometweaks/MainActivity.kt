@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -92,6 +93,10 @@ class MainActivity : AppCompatActivity() {
     private var focusStatusRunning = false
     private var nextFocusStatus: FocusSettings? = null
     private var focusStatus: FocusStatus? = null
+    private val snapshotSupported by lazy(LazyThreadSafetyMode.NONE) {
+        BuildConfig.STOCK_SNAPSHOT_CACHE_TRIM && !launcherOnly &&
+            HookCompatibility.supportsRecentsFocusBackend(Build.VERSION.SDK_INT, Build.FINGERPRINT)
+    }
     private val retentionSupported by lazy(LazyThreadSafetyMode.NONE) {
         StockLauncherActivityRetention.supportsDevice()
     }
@@ -286,7 +291,7 @@ class MainActivity : AppCompatActivity() {
             readout.text = summary.memory(
                 prefs.getBoolean(LauncherGraphicsTrim.KEY, false),
                 prefs.getBoolean(RecentsThumbnailCachePolicy.KEY, RecentsThumbnailCachePolicy.DEFAULT_ENABLED),
-                if (retentionSupported) snapshotLimit() else null,
+                if (snapshotSupported) snapshotLimit() else null,
             )
         }
         // 初回展開時だけ生成し、閉じている間もヘッダーは保存値から復元する。
@@ -313,12 +318,15 @@ class MainActivity : AppCompatActivity() {
             R.string.home_graphics_trim to R.string.home_graphics_trim_note,
             R.string.recents_thumbnail_cache_diet to R.string.recents_thumbnail_cache_diet_note,
         )
-        if (!retentionSupported) return
-        page.requireViewById<View>(R.id.home_retention_section).visibility = View.VISIBLE
-        bindToggle(page, R.id.home_retention, StockLauncherActivityRetention.HOME_KEY, false, updateFocus = true)
-        bindToggle(page, R.id.recents_retention, StockLauncherActivityRetention.RECENTS_KEY, false, updateFocus = true)
-        homeStatus = page.requireViewById(R.id.home_retention_status)
-        renderFocus(focusSettings())
+        if (retentionSupported) {
+            page.requireViewById<View>(R.id.home_retention_section).visibility = View.VISIBLE
+            bindToggle(page, R.id.home_retention, StockLauncherActivityRetention.HOME_KEY, false, updateFocus = true)
+            bindToggle(page, R.id.recents_retention, StockLauncherActivityRetention.RECENTS_KEY, false, updateFocus = true)
+            homeStatus = page.requireViewById(R.id.home_retention_status)
+            renderFocus(focusSettings())
+        }
+        if (!snapshotSupported) return
+        page.requireViewById<View>(R.id.snapshot_keep_section).visibility = View.VISIBLE
         val keepLabel = page.requireViewById<TextView>(R.id.snapshot_keep_label)
         page.requireViewById<Slider>(R.id.snapshot_keep).apply {
             value = snapshotLimit().toFloat()
@@ -725,8 +733,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resetProtection() {
-        // 非 root 環境でも次回起動時に確実に保護が解除されるよう、まず resetEpoch を同期保存する。
-        val resetEpoch = ConfigProvider.resetCrashGuard(this)
         val cmd = StringBuilder("rm -f")
         for (root in listOf("/data/user/0/", "/data/user_de/0/")) {
             for (host in ConfigProvider.HOSTS.orEmpty()) {
@@ -745,16 +751,23 @@ class MainActivity : AppCompatActivity() {
         }
         commands.execute(
             Runnable {
+                val app = applicationContext
+                val local = runCatching { ConfigProvider.resetCrashGuard(app) > 0L }.getOrDefault(false)
+                val remote = local && FrameworkServiceConnection.syncGuardReset(app)
                 val rootCleaned = MainActivity.command(cmd.toString(), 20, false)
-                val success = resetEpoch > 0L || rootCleaned
+                val reset = GuardResetResult(local, remote, rootCleaned)
+                val success = reset.complete(launcherOnly) &&
+                    runCatching { ConfigProvider.clearHostStatus(app) }.getOrDefault(false)
                 runOnUiThread(
                     Runnable {
                         if (success) {
                             requestVisibleStatus()
                         }
-                        snack(
-                            if (success) R.string.guard_reset_done else R.string.guard_reset_failed,
-                        )
+                        snack(when {
+                            success -> R.string.guard_reset_done
+                            reset.pending(launcherOnly) -> R.string.guard_reset_pending
+                            else -> R.string.guard_reset_failed
+                        })
                     },
                 )
             },
@@ -836,4 +849,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+}
+
+/** root で全対象を解除できない場合、system_server が対象の端末ではリモート保存も必要。 */
+internal data class GuardResetResult(val local: Boolean, val remote: Boolean, val root: Boolean) {
+    fun complete(launcherOnly: Boolean): Boolean = root || (local && (launcherOnly || remote))
+    fun pending(launcherOnly: Boolean): Boolean = local && !complete(launcherOnly)
 }
