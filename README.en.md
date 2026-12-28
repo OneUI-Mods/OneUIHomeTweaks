@@ -1,14 +1,14 @@
 # One UI Home Tweaks
 
-[日本語](README.md) · [English](README.en.md)
+[日本語](README.md) · English · [한국어](docs/README.ko.md) · [简体中文](docs/README.zh-CN.md) · [繁體中文](docs/README.zh-TW.md) · [Русский](docs/README.ru.md) · [Português (Brasil)](docs/README.pt-BR.md) · [Bahasa Indonesia](docs/README.id.md) · [Türkçe](docs/README.tr.md) · [Español](docs/README.es.md)
 
-One UI Home Tweaks is a Vector / LSPosed module for Samsung One UI Home. Customize Home and app drawer label colors, Recents, live wallpaper integration, volume panel colors and Quick Panel dimensions.
+One UI Home Tweaks is a Vector / LSPosed module for Samsung One UI Home. Customize Home and app drawer label colors, Recents, live wallpaper integration, volume panel colors, and Quick Panel dimensions.
 
-Get the signed release APK for **v0.21.355 (versionCode 422)** from [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/OneUIHomeTweaks/releases).
+Get the latest signed release APK from [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/OneUIHomeTweaks/releases/latest).
 
 Installation requires a Galaxy device with 64-bit `arm64-v8a` support running Android 15 (API 35) or later.
 
-On compatible devices running Android 15 or 16, you can try the Home unlock animation, live wallpaper page updates and the date to the left of the clock. Android 16 also supports the wallpaper animation at unlock. Other features require Android 17 or later.
+On compatible devices running Android 15 or 16, you can try the Home unlock animation, live wallpaper page updates, and the date to the left of the clock. Android 16 also supports the wallpaper animation at unlock. Other features require Android 17 or later.
 
 For home-screen app names and the Finder area at the bottom, the module can inspect the background immediately around each label and choose readable black or white text. Different bright and dark areas on the same page can use different colors. It does not change status-bar colors.
 
@@ -18,7 +18,7 @@ Starting with 0.21.52, [Galaxy Glass Tools](https://github.com/OneUI-Mods/Galaxy
 
 On Galaxy devices running Android 17 or later, **Prefer 120 Hz on touch** requests a higher refresh rate while you use Home or the notification panel and just after unlocking. Display settings, power-saving mode, and thermal limits still apply.
 
-The module reduces animation overhead when opening and closing apps, returning Home with a gesture and displaying live cards in Recents. It can also free cached data and memory while idle and keep Home and Recents in memory when available memory runs low. See the [0.21.235 release notes](docs/releases/0.21.235.md) for the initial improvements.
+The module reduces animation overhead when opening and closing apps, returning Home with a gesture, and displaying live cards in Recents. It can also free cached data and memory while idle and keep Home and Recents in memory when available memory runs low. See the [0.21.235 release notes](docs/releases/0.21.235.md) for the initial improvements.
 
 ## Finding a setting
 
@@ -28,16 +28,22 @@ Use the switch at the top to pause all changes. Turn it back on to resume with y
 
 | Tab | What you can do |
 | --- | --- |
-| Home | Preview label colors in **Label colors and wallpaper**. Adjust folder return, blur on return to Home and unlocking in **Animations and behavior**. Change live previews and focus notifications in **Recents**. Save or diagnose icon positions in **DIY Home**. Adjust screenshot limits in **Memory and cache**. |
-| Appearance | Open **Quick Panel layout** or **Galaxy Glass Tools**. Under **System UI**, adjust the volume panel, date position and refresh rate. Set live previews under **Wallpaper and style**. |
+| Home | Preview label colors in **Label colors and wallpaper**. Adjust folder return, blur on return to Home, and unlocking in **Animations and behavior**. Change live previews and focus notifications in **Recents**. Save or diagnose icon positions in **DIY Home**. Adjust screenshot limits in **Memory and cache**. |
+| Appearance | Open **Quick Panel layout** or **Galaxy Glass Tools**. Under **System UI**, adjust the volume panel, date position, and refresh rate. Set live previews under **Wallpaper and style**. |
 | Status | Check each target and root access. Tap a card to view available details. |
 | Settings | Change the app theme or language and toggle **Material You**. Restart or update targets, reset crash protection, or open licenses and help. |
 
 Tap **Home → Memory and cache** to adjust the drawing and thumbnail caches. On supported devices you can also keep Home or Recents in memory and choose how many recent screenshots to keep (2–20, default 5). The header shows the number of active cache options and, where available, the screenshot limit.
 
-Under **Settings → App appearance**, choose **System**, **Light** or **Dark** for the app theme. **Material You** is on by default on supported devices and uses dynamic colors that match your wallpaper. The app uses its standard blue theme when this option is off or unavailable.
+Under **Settings → App appearance**, choose **System**, **Light**, or **Dark** for the app theme. **Material You** is on by default on supported devices and uses dynamic colors that match your wallpaper. The app uses its standard blue theme when this option is off or unavailable.
 
-Use **Settings → Language** to change the language for this app alone. By default, the app follows the device language. You can choose English (`en`), Japanese (`ja`), Korean (`ko`), Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), Russian (`ru`), Brazilian Portuguese (`pt-BR`), Indonesian (`id`), Turkish (`tr`) or Spanish (`es`).
+## Supported languages
+
+The app UI supports **10 locales**:
+
+- English (`en`), 日本語 (`ja`), 한국어 (`ko`), 简体中文 (`zh-CN`), 繁體中文 (`zh-TW`), Русский (`ru`), Português (Brasil) (`pt-BR`), Bahasa Indonesia (`id`), Türkçe (`tr`), and Español (`es`).
+
+By default, the app follows your device language. You can change the language for this app alone via the in-app **Settings → Language** picker or Android 13+ **Settings → Apps → One UI Home Tweaks → Language**.
 
 ## Features
 
@@ -48,7 +54,7 @@ Use **Settings → Language** to change the language for this app alone. By defa
 | Keep nearby icons visible | Correct Home Up's return animation when it wrongly hides home icons placed apart from the destination. On by default. Overlapping icons keep their positions |
 | Skip blur on return | Enable under **Home → Animations and behavior** to disable blur on icons and widgets while keeping the wallpaper blur. Applies the next time you close an app and return Home. Off by default |
 | Keep the last app live in Recents | Experimental live display of only the last app in stock portrait/landscape Recents. Off by default. Supports Home Up Task Changer enabled or disabled |
-| Focus loss in Recents | Experimental. With live display on, choose Default, Notify or Suppress. Suppress requires focus retention in MultiStar. No per-game scopes are needed |
+| Focus loss in Recents | Experimental. With live display on, choose Default, Notify, or Suppress. Suppress requires focus retention in MultiStar. No per-game scopes are needed |
 | Hide Circle to Search | Hide only its dedicated search task from Recents and preserve the ordinary Google app, Lens, and other apps. Defaults ON |
 | Hide home bar | Hide the bar in Recents only with gesture navigation and respect three-button navigation and the OS always-hidden setting |
 | DIY Home icon alignment | Keep DIY Home while aligning only apps and folders to the normal home grid. Editing also moves them by cells. Portrait only. Off by default |
@@ -97,7 +103,7 @@ If you are upgrading from One UI Live Colors, migrate your settings before unins
 
 ## Installation and setup
 
-1. Install the signed release APK from [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/OneUIHomeTweaks/releases).
+1. Install the signed release APK from [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/OneUIHomeTweaks/releases/latest).
 2. Enable One UI Home Tweaks in Vector and select only the targets needed for your chosen features from the table below.
 3. Open the app and grant its request through your existing root manager if needed.
 4. After installation or an APK update, open **Settings → Restart or update targets**. For a live update of System UI, choose **Reload other targets**.
@@ -111,7 +117,7 @@ If you are upgrading from One UI Live Colors, migrate your settings before unins
 | Portrait lock and rotation fixes for MultiplePictureWallpaper (optional) | MultiplePictureWallpaper (`jp.kamesan.android.multiple_picture_wallpaper_2`) |
 | Focus loss in Recents, keeping Home and Recents in memory, recent screenshot limit | Android System (`system`) in addition to One UI Home |
 
-Page notifications and previews do not require adding the live wallpaper app to the scope. Add MultiplePictureWallpaper only for its dedicated fixes. Home, wallpaper and panel features do not require Home Up itself or the Settings app in the scope. If Vector is not applied, the app reports **Not confirmed** and treats the hook as inactive.
+Page notifications and previews do not require adding the live wallpaper app to the scope. Add MultiplePictureWallpaper only for its dedicated fixes. Home, wallpaper, and panel features do not require Home Up itself or the Settings app in the scope. If Vector is not applied, the app reports **Not confirmed** and treats the hook as inactive.
 
 You do not need to add individual games to adjust focus notifications in Recents. On first use or after a restart, tap **Enable for this system session** in **Home → Recents** when it appears. Whether a notified app stops audio depends on that app. See the [design, constraints, and validation (Japanese)](docs/recents-focus.md).
 
@@ -119,15 +125,15 @@ Distributed APKs are release builds signed with a dedicated key. Early debug bui
 
 ### Release APK size
 
-Release builds use the following optimizations to reduce APK size and DEX memory usage.
+Release builds use the following optimizations to reduce APK size and DEX memory usage:
 
 - Include native libraries only for 64-bit `arm64-v8a`
-- Shrink code and resources with R8 (`isMinifyEnabled`, `isShrinkResources`)
-- Limit language resources to the five supported locales with `localeFilters` and exclude unnecessary metadata
+- Shrink code and resources with R8 (`isMinifyEnabled`, `isShrinkResources`) and split DexKit profiles by feature
+- Limit language resources to the 10 supported locales with `localeFilters` and exclude unnecessary metadata
 
 ## Galaxy Settings Tools
 
-Galaxy Settings Tools provides the developer animation-scale editor, per-app audio playback, and faster filtering in the stock Apps list.
+[Galaxy Settings Tools](https://github.com/OneUI-Mods/GalaxySettingsTools) provides the developer animation-scale editor, per-app audio playback, and faster filtering in the stock Apps list.
 
 ## Before use
 
@@ -156,16 +162,16 @@ Send suggestions and problems to [Issues](https://github.com/OneUI-Mods/OneUIHom
 
 Open **Appearance → Quick Panel layout** to preview and adjust four items. Turn on the master and System UI switches, then reopen the panel to apply your changes. Device brightness and volume stay the same. Turn the feature off or reset sizes to restore the original dimensions. Reload System UI after the initial update.
 
-On Android 17, **Android 16 design** gives the bars and adjacent mode buttons a shared background. A size of 100% is the default for the selected design. Separated layouts, oversized combinations and the editor keep their standard appearance.
+On Android 17, **Android 16 design** gives the bars and adjacent mode buttons a shared background. A size of 100% is the default for the selected design. Separated layouts, oversized combinations, and the editor keep their standard appearance.
 
 ## Compatibility after updates
 
 After updating a target app, open One UI Home Tweaks once, then reopen the target. No other OneUI Mods app is required.
 
-The module uses DexKit 2.3.0 to identify classes and methods in the target app dynamically. If low memory or another issue interrupts analysis, the module retries a limited number of times. It skips features when compatibility is uncertain, including when multiple candidates match.
+The module uses DexKit to identify classes and methods in the target app dynamically. If low memory or another issue interrupts analysis, the module retries a limited number of times. It skips features when compatibility is uncertain, including when multiple candidates match.
 
 ## License
 
-The app’s original code is licensed under the [MIT License](LICENSE). See the [third-party notices](THIRD_PARTY_NOTICES.md) for dependency licenses.
+The app's original code is licensed under the [MIT License](LICENSE). See the [third-party notices](THIRD_PARTY_NOTICES.md) for dependency licenses.
 
-Open **Settings → Licenses** for a single full-screen view (`LicensesActivity`) of the app and library licenses. Search by name, license or ID. Open an entry and select **License** or **Notices** (when available) to copy the displayed license text or attribution information.
+Open **Settings → Licenses** for a single full-screen view (`LicensesActivity`) of the app and library licenses. Search by name, license, or ID. Open an entry and select **License** or **Notices** (when available) to copy the displayed license text or attribution information.

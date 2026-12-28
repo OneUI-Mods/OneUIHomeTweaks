@@ -1,10 +1,10 @@
 # One UI Home Tweaks
 
-[日本語](README.md) · [English](README.en.md)
+日本語 · [English](README.en.md) · [한국어](docs/README.ko.md) · [简体中文](docs/README.zh-CN.md) · [繁體中文](docs/README.zh-TW.md) · [Русский](docs/README.ru.md) · [Português (Brasil)](docs/README.pt-BR.md) · [Bahasa Indonesia](docs/README.id.md) · [Türkçe](docs/README.tr.md) · [Español](docs/README.es.md)
 
 SamsungのOne UI HomeをカスタマイズするVector / LSPosedモジュールです。ホームとドロワーの文字色、アプリ履歴、ライブ壁紙との連携を調整し、音量パネルの配色とクイックパネルのサイズも変更できます。
 
-**v0.21.355（versionCode 422）** の署名済みリリースAPKは、[OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/OneUIHomeTweaks/releases) から入手できます。
+最新の署名済みリリースAPKは、[OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/OneUIHomeTweaks/releases/latest) から入手できます。
 
 インストールには、Android 15（API 35）以降を搭載した64ビット（`arm64-v8a`）対応のGalaxy端末が必要です。
 
@@ -37,7 +37,13 @@ Android 17以降のGalaxyでは「操作中は120 Hzを優先」で、ホーム�
 
 **「設定」→「アプリの外観」** で、アプリのテーマをOS設定／ライト／ダークから選べます。「Material You」は対応端末で初期ONです。壁紙の色に合わせてアプリにダイナミックカラーを適用し、オフのときや非対応端末では標準のブルーテーマを使います。
 
-**「設定」→「言語」** では、アプリだけの表示言語を変更できます。初期設定は端末の言語です。英語（`en`）、日本語（`ja`）、韓国語（`ko`）、中国語の簡体字（`zh-CN`）と繁体字（`zh-TW`）、ロシア語（`ru`）、ポルトガル語（ブラジル、`pt-BR`）、インドネシア語（`id`）、トルコ語（`tr`）、スペイン語（`es`）の10ロケールに対応しています。
+## 対応言語
+
+アプリUIは以下の **10言語** に対応しています。
+
+- English (`en`) / 日本語 (`ja`) / 한국어 (`ko`) / 简体中文 (`zh-CN`) / 繁體中文 (`zh-TW`) / Русский (`ru`) / Português (Brasil) (`pt-BR`) / Bahasa Indonesia (`id`) / Türkçe (`tr`) / Español (`es`)
+
+初期設定では端末の言語に従います。アプリ内の **「設定」→「言語」** ピッカー、または Android 13 以降の **システム設定 → アプリ → One UI Home Tweaks → 言語** から、アプリ単位で表示言語を変更できます。
 
 ## できること
 
@@ -97,7 +103,7 @@ DIY Homeの整列は「ホーム」→「DIY Home」で設定します。Home Up
 
 ## インストールと設定
 
-1. [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/OneUIHomeTweaks/releases) から署名済みのリリースAPKをインストールします。
+1. [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/OneUIHomeTweaks/releases/latest) から署名済みのリリースAPKをインストールします。
 2. VectorでOne UI Home Tweaksを有効にし、下表から使う機能の対象だけを選びます。
 3. アプリを開き、必要に応じて既存のroot管理アプリの権限要求を許可します。
 4. 初回導入・APK更新後は、「設定」→「適用先の再起動・更新」から対象を選んでください。System UIは「その他の適用先を更新・再起動」からホット更新できます。
@@ -122,12 +128,12 @@ DIY Homeの整列は「ホーム」→「DIY Home」で設定します。Home Up
 APKサイズとDEXのメモリ使用量を削減するため、リリースビルドでは次の最適化を行っています。
 
 - ネイティブライブラリを64ビットの `arm64-v8a` に限定
-- R8でコードとリソースを縮小（`isMinifyEnabled`、`isShrinkResources`）
-- `localeFilters` で言語リソースを対応する5言語に限定し、不要なメタデータを除外
+- R8でコードとリソースを縮小（`isMinifyEnabled`、`isShrinkResources`）し、DexKitプロファイルを機能別に分割
+- `localeFilters` で言語リソースを対応する10ロケールに限定し、不要なメタデータを除外
 
 ## Galaxy Settings Tools
 
-開発者向けアニメーション倍率の編集画面、アプリごとの音声再生、純正「アプリ」のフィルター高速化は Galaxy Settings Tools が担当します。
+開発者向けアニメーション倍率の編集画面、アプリごとの音声再生、純正「アプリ」のフィルター高速化は [Galaxy Settings Tools](https://github.com/OneUI-Mods/GalaxySettingsTools) が担当します。
 
 ## 使う前に知っておくこと
 
@@ -162,7 +168,7 @@ Android 17向けの「Android 16のデザイン」は、バーと隣接するモ
 
 対象アプリの更新後は、One UI Home Tweaksを一度開いてから対象アプリを開き直してください。他のOneUI Modsアプリは不要です。
 
-DexKit 2.3.0で対象アプリ内のクラスやメソッドを動的に特定します。メモリ不足などで解析が中断した場合は、回数を制限して再試行します。候補を一つに絞れない場合など、互換性を確認できない機能は停止します。
+DexKitで対象アプリ内のクラスやメソッドを動的に特定します。メモリ不足などで解析が中断した場合は、回数を制限して再試行します。候補を一つに絞れない場合など、互換性を確認できない機能は停止します。
 
 ## ライセンス
 
