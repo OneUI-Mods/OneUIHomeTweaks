@@ -1,0 +1,4 @@
+<resources>
+    <string name="interaction_refresh">Priorizar 120 Hz al tocar la pantalla</string>
+    <string name="interaction_refresh_hint">Se aplica durante unos instantes al tocar la pantalla de inicio o el panel de notificaciones y justo después de desbloquear el dispositivo. El ahorro de energía y los límites de temperatura tienen prioridad.</string>
+</resources>

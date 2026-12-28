@@ -1,0 +1,4 @@
+<resources>
+    <string name="interaction_refresh">Dokunulduğunda 120 Hz\'e öncelik ver</string>
+    <string name="interaction_refresh_hint">Ana ekrana veya bildirim paneline dokunduğunuzda ve kilidi açtıktan hemen sonra kısa süreliğine uygulanır. Güç tasarrufu ve sıcaklık sınırları önceliklidir.</string>
+</resources>

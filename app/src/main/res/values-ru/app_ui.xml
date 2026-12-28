@@ -1,0 +1,13 @@
+<resources>
+    <string name="material_you_summary">Цвета приложения подстраиваются под обои. Если отключить, будет использоваться стандартная синяя тема.</string>
+    <string name="material_you_unavailable">На этом устройстве функция недоступна. Используется стандартная синяя тема.</string>
+    <string name="catalog_summary">Лицензии приложения и библиотек с открытым исходным кодом (%1$d)</string>
+    <string name="catalog_app">Это приложение</string>
+    <string name="catalog_libraries">Библиотеки с открытым исходным кодом</string>
+    <string name="catalog_search">Поиск по названию, лицензии или ID</string>
+    <string name="catalog_empty">Подходящих лицензий нет</string>
+    <string name="catalog_copied">Скопировано</string>
+    <string name="catalog_body">Текст лицензии</string>
+    <string name="catalog_notices">Сведения об авторах и уведомления</string>
+    <string name="catalog_reference">Только для справки · В состав приложения не входит</string>
+</resources>

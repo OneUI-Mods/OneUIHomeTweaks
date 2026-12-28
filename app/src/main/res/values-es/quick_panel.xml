@@ -1,0 +1,25 @@
+<resources>
+    <string name="qs_title">Panel rápido</string>
+    <string name="qs_enable">Personalizar el panel rápido</string>
+    <string name="qs_brightness_label">Grosor de la barra de brillo</string>
+    <string name="qs_volume_label">Grosor de la barra de volumen</string>
+    <string name="qs_dark_label">Botón de modo claro y oscuro</string>
+    <string name="qs_sound_label">Botón de modo de sonido</string>
+    <string name="qs_percent">%1$d %%</string>
+    <string name="qs_reset_label">Restablecer los tamaños predeterminados</string>
+    <string name="qs_note" formatted="false">Vuelve a abrir el panel rápido para aplicar los cambios. Puedes ajustar el tamaño del 25 % al 200 %. El 100 % corresponde al tamaño estándar del diseño elegido. El brillo y el volumen del dispositivo no cambian. Si amplías los controles, podrían quedar recortados o superponerse a otros.</string>
+    <string name="qs_preview_label">Vista previa</string>
+    <string name="qs_active">La personalización del panel rápido está activa.</string>
+    <string name="qs_off">Los controles del panel rápido tienen el tamaño predeterminado.</string>
+    <string name="qs_unavailable">No se ha podido activar la personalización del panel rápido con este firmware. Las demás funciones siguen disponibles.</string>
+    <string name="qs_waiting">Después de actualizar, vuelve a cargar SystemUI una vez para activar esta función.</string>
+    <string name="qs_bars">Barras</string>
+    <string name="qs_buttons">Botones</string>
+    <string name="qs_scope_note">Los ajustes del panel rápido se aplican cuando están activados el interruptor general y el de System UI.</string>
+    <string name="qs_legacy_design">Diseño de Android 16</string>
+    <string name="qs_legacy_note">Cada barra comparte fondo con su botón si este se encuentra justo debajo o a la derecha de la barra. Al editar, se mantiene la distribución estándar.</string>
+    <string name="qs_legacy_unavailable">El diseño de Android 16 no está disponible. Puedes seguir ajustando los tamaños.</string>
+    <string name="qs_legacy_preset" formatted="false">Usar barras al 110 % y botones al 105 %</string>
+    <string name="qs_preview_loading">Preparando los controles del sistema. Tras una actualización, abre el panel rápido una vez para inicializarlos.</string>
+    <string name="qs_preview_unavailable">Vista previa no disponible. Activa el módulo y vuelve a cargar SystemUI.</string>
+</resources>

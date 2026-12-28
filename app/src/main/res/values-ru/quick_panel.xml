@@ -1,0 +1,25 @@
+<resources>
+    <string name="qs_title">Панель быстрых настроек</string>
+    <string name="qs_enable">Настроить панель быстрых настроек</string>
+    <string name="qs_brightness_label">Толщина ползунка яркости</string>
+    <string name="qs_volume_label">Толщина ползунка громкости</string>
+    <string name="qs_dark_label">Кнопка переключения между светлой и тёмной темами</string>
+    <string name="qs_sound_label">Кнопка режима звука</string>
+    <string name="qs_percent">%1$d %%</string>
+    <string name="qs_reset_label">Восстановить стандартные размеры</string>
+    <string name="qs_note" formatted="false">Чтобы применить изменения, заново откройте панель быстрых настроек. Размер можно менять от 25 % до 200 %. За 100 % принят стандартный размер для выбранного оформления. Яркость и громкость устройства не изменятся. Увеличенные элементы могут обрезаться или перекрывать соседние.</string>
+    <string name="qs_preview_label">Предпросмотр</string>
+    <string name="qs_active">Настройка панели быстрых настроек включена.</string>
+    <string name="qs_off">Используются стандартные размеры элементов панели.</string>
+    <string name="qs_unavailable">На этой прошивке не удалось включить настройку панели. Остальные функции доступны.</string>
+    <string name="qs_waiting">После обновления один раз перезагрузите процесс SystemUI, чтобы включить эту функцию.</string>
+    <string name="qs_bars">Ползунки</string>
+    <string name="qs_buttons">Кнопки</string>
+    <string name="qs_scope_note">Настройки панели действуют, когда включены главный переключатель и переключатель System UI.</string>
+    <string name="qs_legacy_design">Оформление Android 16</string>
+    <string name="qs_legacy_note">Ползунок и его кнопка получают общий фон, если кнопка находится прямо под ползунком или справа от него. При редактировании используется стандартная компоновка.</string>
+    <string name="qs_legacy_unavailable">Оформление Android 16 недоступно. Размеры по-прежнему можно менять.</string>
+    <string name="qs_legacy_preset" formatted="false">Установить размер ползунков 110 %, кнопок 105 %</string>
+    <string name="qs_preview_loading">Подготовка системных элементов управления. После обновления один раз откройте панель быстрых настроек, чтобы загрузить их.</string>
+    <string name="qs_preview_unavailable">Предпросмотр недоступен. Включите модуль и перезагрузите процесс SystemUI.</string>
+</resources>

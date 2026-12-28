@@ -1,0 +1,25 @@
+<resources>
+    <string name="qs_title">Hızlı panel</string>
+    <string name="qs_enable">Hızlı paneli özelleştir</string>
+    <string name="qs_brightness_label">Parlaklık çubuğunun kalınlığı</string>
+    <string name="qs_volume_label">Ses çubuğunun kalınlığı</string>
+    <string name="qs_dark_label">Karanlık ve aydınlık mod düğmesi</string>
+    <string name="qs_sound_label">Ses modu düğmesi</string>
+    <string name="qs_percent">%%%1$d</string>
+    <string name="qs_reset_label">Standart boyutlara dön</string>
+    <string name="qs_note" formatted="false">Değişiklikleri uygulamak için hızlı paneli yeniden açın. Boyutları %25 ile %200 arasında ayarlayabilirsiniz. %100, seçilen tasarımın standart boyutudur. Cihazın parlaklığı ve ses düzeyi değişmez. Büyütülen denetimler kırpılabilir veya yakındaki denetimlerle üst üste gelebilir.</string>
+    <string name="qs_preview_label">Ön izleme</string>
+    <string name="qs_active">Hızlı panel özelleştirmesi etkin.</string>
+    <string name="qs_off">Hızlı panel denetimleri standart boyutta.</string>
+    <string name="qs_unavailable">Bu cihaz yazılımında hızlı panel özelleştirmesi etkinleştirilemedi. Diğer özellikleri kullanmaya devam edebilirsiniz.</string>
+    <string name="qs_waiting">Güncellemeden sonra bu özelliği etkinleştirmek için SystemUI işlemini bir kez yeniden yükleyin.</string>
+    <string name="qs_bars">Kaydırıcılar</string>
+    <string name="qs_buttons">Düğmeler</string>
+    <string name="qs_scope_note">Hızlı panel ayarları yalnızca genel özelleştirmeler ve System UI seçeneği birlikte açıkken uygulanır.</string>
+    <string name="qs_legacy_design">Android 16 tasarımı</string>
+    <string name="qs_legacy_note">Düğme, ilgili çubuğun hemen altında veya sağındaysa ikisi için ortak bir arka plan kullanılır. Düzenleme sırasında standart düzen korunur.</string>
+    <string name="qs_legacy_unavailable">Android 16 tasarımı kullanılamıyor. Boyutları ayarlamaya devam edebilirsiniz.</string>
+    <string name="qs_legacy_preset" formatted="false">Çubukları %110, düğmeleri %105 olarak ayarla</string>
+    <string name="qs_preview_loading">Sistem denetimleri hazırlanıyor. Güncellemeden sonra denetimleri yüklemek için hızlı paneli bir kez açın.</string>
+    <string name="qs_preview_unavailable">Ön izleme kullanılamıyor. Modülü etkinleştirin ve SystemUI işlemini yeniden yükleyin.</string>
+</resources>

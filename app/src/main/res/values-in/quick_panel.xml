@@ -1,0 +1,25 @@
+<resources>
+    <string name="qs_title">Panel cepat</string>
+    <string name="qs_enable">Sesuaikan panel cepat</string>
+    <string name="qs_brightness_label">Ketebalan bilah kecerahan</string>
+    <string name="qs_volume_label">Ketebalan bilah volume</string>
+    <string name="qs_dark_label">Tombol mode gelap dan terang</string>
+    <string name="qs_sound_label">Tombol mode suara</string>
+    <string name="qs_percent">%1$d%%</string>
+    <string name="qs_reset_label">Pulihkan ukuran standar</string>
+    <string name="qs_note" formatted="false">Buka kembali panel cepat untuk menerapkan perubahan. Ukuran dapat diatur dari 25% hingga 200%. Nilai 100% adalah ukuran standar untuk desain yang dipilih. Kecerahan dan volume perangkat tidak berubah. Kontrol yang diperbesar dapat terpotong atau menutupi kontrol di dekatnya.</string>
+    <string name="qs_preview_label">Pratinjau</string>
+    <string name="qs_active">Penyesuaian panel cepat aktif.</string>
+    <string name="qs_off">Kontrol panel cepat menggunakan ukuran standar.</string>
+    <string name="qs_unavailable">Penyesuaian panel cepat tidak dapat diaktifkan pada firmware ini. Fitur lain tetap tersedia.</string>
+    <string name="qs_waiting">Setelah memperbarui modul, muat ulang SystemUI satu kali untuk mengaktifkan fitur ini.</string>
+    <string name="qs_bars">Bilah geser</string>
+    <string name="qs_buttons">Tombol</string>
+    <string name="qs_scope_note">Pengaturan panel cepat berlaku saat sakelar utama dan sakelar System UI sama-sama aktif.</string>
+    <string name="qs_legacy_design">Desain Android 16</string>
+    <string name="qs_legacy_note">Setiap bilah dan tombolnya menggunakan satu latar belakang jika tombol berada tepat di bawah atau di sebelah kanan bilah. Saat mengedit, tata letak standar tetap digunakan.</string>
+    <string name="qs_legacy_unavailable">Desain Android 16 tidak tersedia. Anda tetap dapat menyesuaikan ukuran.</string>
+    <string name="qs_legacy_preset" formatted="false">Atur bilah ke 110% dan tombol ke 105%</string>
+    <string name="qs_preview_loading">Menyiapkan kontrol bawaan. Setelah pembaruan, buka panel cepat satu kali untuk memuat kontrol.</string>
+    <string name="qs_preview_unavailable">Pratinjau tidak tersedia. Aktifkan modul dan muat ulang SystemUI.</string>
+</resources>

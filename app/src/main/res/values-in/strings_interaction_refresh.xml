@@ -1,0 +1,4 @@
+<resources>
+    <string name="interaction_refresh">Utamakan 120 Hz saat layar disentuh</string>
+    <string name="interaction_refresh_hint">Berlaku sesaat ketika Anda menyentuh layar depan atau panel notifikasi dan setelah membuka kunci layar. Penghematan daya dan batas suhu tetap diutamakan.</string>
+</resources>

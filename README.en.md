@@ -37,7 +37,7 @@ Tap **Home → Memory and cache** to adjust the drawing and thumbnail caches. On
 
 Under **Settings → App appearance**, choose **System**, **Light** or **Dark** for the app theme. **Material You** is on by default on supported devices and uses dynamic colors that match your wallpaper. The app uses its standard blue theme when this option is off or unavailable.
 
-Use **Settings → Language** to change the language for this app alone. It follows the device language by default and supports Japanese (`ja`), English (`en`), Korean (`ko`), Simplified Chinese (`zh-rCN`) and Traditional Chinese (`zh-rTW`).
+Use **Settings → Language** to change the language for this app alone. By default, the app follows the device language. You can choose English (`en`), Japanese (`ja`), Korean (`ko`), Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), Russian (`ru`), Brazilian Portuguese (`pt-BR`), Indonesian (`id`), Turkish (`tr`) or Spanish (`es`).
 
 ## Features
 

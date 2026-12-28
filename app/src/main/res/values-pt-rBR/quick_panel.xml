@@ -1,0 +1,25 @@
+<resources>
+    <string name="qs_title">Painel rápido</string>
+    <string name="qs_enable">Personalizar o painel rápido</string>
+    <string name="qs_brightness_label">Espessura da barra de brilho</string>
+    <string name="qs_volume_label">Espessura da barra de volume</string>
+    <string name="qs_dark_label">Botão dos modos claro e escuro</string>
+    <string name="qs_sound_label">Botão do modo de som</string>
+    <string name="qs_percent">%1$d%%</string>
+    <string name="qs_reset_label">Restaurar tamanhos padrão</string>
+    <string name="qs_note" formatted="false">Abra o painel rápido novamente para aplicar as alterações. Ajuste o tamanho de 25% a 200%. O valor de 100% corresponde ao tamanho padrão do design selecionado. O brilho e o volume do dispositivo não mudam. Elementos maiores podem ficar cortados ou se sobrepor a outros controles.</string>
+    <string name="qs_preview_label">Prévia</string>
+    <string name="qs_active">A personalização do painel rápido está ativa.</string>
+    <string name="qs_off">Os controles do painel rápido estão no tamanho padrão.</string>
+    <string name="qs_unavailable">Não foi possível ativar a personalização do painel rápido neste firmware. Os outros recursos continuam disponíveis.</string>
+    <string name="qs_waiting">Após a atualização, recarregue o SystemUI uma vez para ativar o recurso.</string>
+    <string name="qs_bars">Barras</string>
+    <string name="qs_buttons">Botões</string>
+    <string name="qs_scope_note">As alterações no painel rápido só se aplicam quando a opção principal e a opção System UI estão ativadas.</string>
+    <string name="qs_legacy_design">Design do Android 16</string>
+    <string name="qs_legacy_note">Usa um fundo comum para cada barra e seu botão quando o botão fica logo abaixo ou à direita da barra. Durante a edição, o layout padrão é mantido.</string>
+    <string name="qs_legacy_unavailable">O design do Android 16 não está disponível. Você ainda pode ajustar os tamanhos.</string>
+    <string name="qs_legacy_preset" formatted="false">Usar barras a 110% e botões a 105%</string>
+    <string name="qs_preview_loading">Preparando os controles nativos. Após uma atualização, abra o painel rápido uma vez para inicializá-los.</string>
+    <string name="qs_preview_unavailable">Prévia indisponível. Ative o módulo e recarregue o SystemUI.</string>
+</resources>

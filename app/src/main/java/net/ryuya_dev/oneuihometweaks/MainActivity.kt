@@ -634,32 +634,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun language() {
-        val tags = arrayOf<String?>("", "en", "ja", "zh-CN", "zh-TW", "ko")
-        val names =
-            arrayOf<String?>(
-                getString(R.string.follow_system),
-                "English",
-                "日本語",
-                "简体中文",
-                "繁體中文",
-                "한국어",
-            )
+        val languages = AppLanguageSelection.options(getString(R.string.follow_system))
         val current = AppCompatDelegate.getApplicationLocales().toLanguageTags()
-        var selected: Int = 0
-        for (i in 1 until tags.size) if (tags[i] == current) selected = i
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.language_title)
             .setSingleChoiceItems(
-                names,
-                selected,
-                android.content.DialogInterface.OnClickListener { d: android.content.DialogInterface?, index: Int ->
-                    prefs.edit { putString("language", tags[index]) }
-                    d!!.dismiss()
-                    AppCompatDelegate.setApplicationLocales(
-                        LocaleListCompat.forLanguageTags(tags[index]),
-                    )
-                },
-            )
+                languages.map { it.second }.toTypedArray(),
+                AppLanguageSelection.selectedIndex(current),
+            ) { dialog, index ->
+                val tag = languages[index].first
+                prefs.edit { putString("language", tag) }
+                dialog.dismiss()
+                AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
+            }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
