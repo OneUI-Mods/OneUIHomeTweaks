@@ -9,19 +9,16 @@ import android.view.View
 import android.view.animation.Interpolator
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.ref.WeakReference
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.lang.reflect.Proxy
 
-/** Drives One UI Home's existing wallpaper animator for the normal unlock-to-home route. */
+/** 通常のロック解除でホームに戻る際に、One UI Home 標準の壁紙アニメーションを再生する。 */
 internal class HomeUnlockWallpaper private constructor(
     private val animatorClass: Class<*>,
     private val callbackType: Class<*>,
 ) {
-    private val close = animatorClass.compatibleDeclaredMethod(
-        "closeStart", Rect::class.java, Boolean::class.javaPrimitiveType,
-        Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
-        callbackType, Boolean::class.javaPrimitiveType,
-    )
+    private val close = resolveCloseStart(animatorClass, callbackType)
     private val start = animatorClass.compatibleDeclaredMethod("startWallpaperAnimation", Boolean::class.javaPrimitiveType)
     private val end = animatorClass.compatibleDeclaredMethod("end")
     private val open = animatorClass.getDeclaredField("isOpen").apply { isAccessible = true }
@@ -74,7 +71,7 @@ internal class HomeUnlockWallpaper private constructor(
             flight = request
             try {
                 root.addOnAttachStateChangeListener(request)
-                request.token = close.invoke(animator, bounds, true, false, true, noOp, true)
+                request.token = invokeCloseStart(close, animator, bounds, noOp)
                 main.postDelayed(request, request.duration + CLEANUP_MARGIN_MS)
             } finally {
                 request.requesting = false
@@ -128,7 +125,7 @@ internal class HomeUnlockWallpaper private constructor(
                         finalScale.getFloat(animator) != 1f || running.get(animator) != null
                     ) return
 
-                    // The wallpaper surface can arrive after the home animation has already started.
+                    // ホームのアニメーション開始後に壁紙のサーフェスが届くことがある。
                     val elapsed = (SystemClock.uptimeMillis() - request.startedAt).coerceIn(0L, request.duration)
                     val initial = request.generation.call {
                         val zoom = it.wallpaperZoom()
@@ -185,6 +182,24 @@ internal class HomeUnlockWallpaper private constructor(
 
     companion object {
         private const val CLEANUP_MARGIN_MS = 350L
+
+        internal fun resolveCloseStart(animatorClass: Class<*>, callbackType: Class<*>): Method {
+            val booleanType = Boolean::class.javaPrimitiveType
+            val parameters = arrayOf(Rect::class.java, booleanType, booleanType, booleanType, callbackType, booleanType)
+            return try {
+                animatorClass.compatibleDeclaredMethod("closeStart", *parameters)
+            } catch (_: NoSuchMethodException) {
+                animatorClass.compatibleDeclaredMethod("closeStart", *parameters, Int::class.javaPrimitiveType)
+            }
+        }
+
+        internal fun invokeCloseStart(method: Method, animator: Any, bounds: Rect, callback: Any): Any? =
+            when (method.parameterCount) {
+                6 -> method.invoke(animator, bounds, true, false, true, callback, true)
+                // タブレット版 One UI 9.0 の closeStart$default に合わせて末尾の引数に 0 を渡す。
+                7 -> method.invoke(animator, bounds, true, false, true, callback, true, 0)
+                else -> error("引数が ${method.parameterCount} 個の closeStart には対応していません")
+            }
 
         fun install(loader: ClassLoader): HomeUnlockWallpaper? = try {
             val type = ModernHook.findClass("com.honeyspace.transition.anim.WallpaperAnimator", loader)
