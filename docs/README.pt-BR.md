@@ -63,3 +63,9 @@ As builds de release usam somente `arm64-v8a`, R8, perfis DexKit divididos por r
 Em falhas repetidas na inicialização, `CrashGuard` e `SystemServerCrashGuard` pausam os hooks do alvo afetado (ignorando ANRs em segundo plano) e são redefinidos em atualizações ou em **Configurações → Proteção contra falhas → Redefinir proteção contra falhas**. Relate problemas em [Issues](https://github.com/OneUI-Mods/OneUIHomeTweaks/issues).
 
 Código original sob a [MIT License](../LICENSE); licenças de terceiros em [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) e em **Configurações → Licenças**.
+
+## Apoie o desenvolvimento
+
+Se este projeto é útil para você, considere apoiar meu trabalho pelo [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Apoie o desenvolvimento](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

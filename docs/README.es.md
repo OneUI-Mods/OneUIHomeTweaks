@@ -63,3 +63,9 @@ Las compilaciones de lanzamiento incluyen solo `arm64-v8a`, usan R8, dividen los
 Ante fallos repetidos al iniciar, `CrashGuard` y `SystemServerCrashGuard` pausan los hooks del objetivo afectado (ignorando ANR en segundo plano) y se restablecen al actualizar o desde **Ajustes → Protección contra fallos → Restablecer protección contra fallos**. Reporta errores en [Issues](https://github.com/OneUI-Mods/OneUIHomeTweaks/issues).
 
 El código original usa la [MIT License](../LICENSE); las licencias de terceros figuran en [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) y en **Ajustes → Licencias**.
+
+## Apoya el desarrollo
+
+Si este proyecto te resulta útil, puedes apoyar mi trabajo a través de [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Apoya el desarrollo](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

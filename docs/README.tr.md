@@ -63,3 +63,9 @@ Yayın APK'ları yalnızca `arm64-v8a`, R8 küçültme, özelliğe göre bölün
 Tekrarlanan başlangıç çökmelerinde `CrashGuard` ve `SystemServerCrashGuard` ilgili hedefin hook'larını otomatik duraklatır (arka plan ANR'leri sayılmaz); güncellemelerde veya **Ayarlar → Çökme koruması → Çökme korumasını sıfırla** ile sıfırlanır. Sorunları [Issues](https://github.com/OneUI-Mods/OneUIHomeTweaks/issues) üzerinden bildirin.
 
 Özgün kod [MIT License](../LICENSE) kapsamındadır; üçüncü taraf lisansları [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) ve **Ayarlar → Lisanslar** altında yer alır.
+
+## Geliştirmeye destek olun
+
+Bu projeyi yararlı bulduysanız çalışmalarıma [GitHub Sponsors](https://github.com/sponsors/ryuya0124) üzerinden destek olabilirsiniz.
+
+[![Geliştirmeye destek olun](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

@@ -63,3 +63,9 @@
 若目标启动连续崩溃，`CrashGuard` 与 `SystemServerCrashGuard` 会自动暂停该目标的 Hook（不计入后台 ANR），并在版本更新后自动重置，也可在 **设置 → 崩溃保护 → 重置崩溃保护** 手动解除。问题反馈请提交至 [Issues](https://github.com/OneUI-Mods/OneUIHomeTweaks/issues)。
 
 本应用原创代码基于 [MIT License](../LICENSE) 开源，第三方库许可详见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 及应用内 **设置 → 许可证**。
+
+## 支持开发
+
+如果这个项目对你有帮助，欢迎通过 [GitHub Sponsors](https://github.com/sponsors/ryuya0124) 支持我的开发工作。
+
+[![支持开发](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

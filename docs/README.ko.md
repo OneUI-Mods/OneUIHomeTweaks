@@ -69,3 +69,9 @@ Material 3 기반으로 재설계된 설정 화면은 모든 기능을 4개 탭�
 반복 시작 충돌 시 `CrashGuard` 및 `SystemServerCrashGuard`가 해당 대상의 훅을 자동 중지합니다(백그라운드 ANR 제외). 버전 변경 시 자동 초기화되며 **설정 → 크래시 보호 → 크래시 보호 초기화**로 수동 해제할 수 있습니다. 문의·버그 제보는 [Issues](https://github.com/OneUI-Mods/OneUIHomeTweaks/issues)에 기기명, Android/One UI 버전, 재현 절차를 함께 올려주세요.
 
 원본 코드는 [MIT License](../LICENSE)이며 의존성 라이선스는 [서드파티 고지](../THIRD_PARTY_NOTICES.md) 및 앱 내 **설정 → 라이선스**에서 확인할 수 있습니다.
+
+## 개발 후원하기
+
+이 프로젝트가 도움이 되었다면 [GitHub Sponsors](https://github.com/sponsors/ryuya0124)를 통해 개발을 후원해 주세요.
+
+[![개발 후원하기](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

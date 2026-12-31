@@ -175,3 +175,9 @@ The module uses DexKit to identify classes and methods in the target app dynamic
 The app's original code is licensed under the [MIT License](LICENSE). See the [third-party notices](THIRD_PARTY_NOTICES.md) for dependency licenses.
 
 Open **Settings → Licenses** for a single full-screen view (`LicensesActivity`) of the app and library licenses. Search by name, license, or ID. Open an entry and select **License** or **Notices** (when available) to copy the displayed license text or attribution information.
+
+## Support development
+
+If this project helps you, consider supporting my work on [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Support development](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

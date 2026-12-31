@@ -63,3 +63,9 @@
 目標連續啟動當機時，`CrashGuard` 與 `SystemServerCrashGuard` 會自動暫停該目標 Hook（不含背景 ANR），版本變更時自動重設，亦可於 **設定 → 當機保護 → 重設當機保護** 手動解除。回報問題請至 [Issues](https://github.com/OneUI-Mods/OneUIHomeTweaks/issues)。
 
 原創程式碼採用 [MIT License](../LICENSE)，第三方函式庫授權詳見 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 與應用程式內 **設定 → 授權**。
+
+## 支持開發
+
+如果這個專案對你有幫助，歡迎透過 [GitHub Sponsors](https://github.com/sponsors/ryuya0124) 支持我的開發工作。
+
+[![支持開發](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

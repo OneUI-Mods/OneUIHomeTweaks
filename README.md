@@ -175,3 +175,9 @@ DexKitで対象アプリ内のクラスやメソッドを動的に特定しま�
 本アプリのオリジナルコードには[MIT License](LICENSE)を適用しています。依存ライブラリのライセンスは[第三者ライセンス](THIRD_PARTY_NOTICES.md)で確認できます。
 
 「設定」→「ライセンス」で、アプリとライブラリのライセンスをまとめた全画面表示（`LicensesActivity`）が開きます。名前・ライセンス・IDで検索できます。項目を開き、「ライセンス本文」または「帰属・通知」（情報がある場合）を選ぶと、表示中の内容をコピーできます。
+
+## 開発を応援する
+
+このプロジェクトが役に立ったら、[GitHub Sponsors](https://github.com/sponsors/ryuya0124) で開発を応援していただけるとうれしいです。
+
+[![開発を応援する](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

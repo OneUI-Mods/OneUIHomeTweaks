@@ -63,3 +63,9 @@ Build rilis hanya mencakup `arm64-v8a`, memakai R8, memisahkan profil DexKit per
 Jika terjadi crash berulang saat mulai, `CrashGuard` dan `SystemServerCrashGuard` otomatis menjeda hook target terkait (mengabaikan ANR latar belakang) dan diatur ulang otomatis saat pembaruan atau lewat **Setelan → Perlindungan crash → Atur ulang perlindungan crash**. Laporkan masalah ke [Issues](https://github.com/OneUI-Mods/OneUIHomeTweaks/issues).
 
 Kode asli berlisensi [MIT License](../LICENSE); lisensi pihak ketiga tersedia di [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) dan menu **Setelan → Lisensi**.
+
+## Dukung pengembangan
+
+Jika proyek ini bermanfaat bagi Anda, Anda bisa mendukung pengembangannya melalui [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Dukung pengembangan](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)
