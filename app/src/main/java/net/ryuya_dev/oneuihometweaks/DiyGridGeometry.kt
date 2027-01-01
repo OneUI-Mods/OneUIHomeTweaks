@@ -3,7 +3,7 @@ package net.ryuya_dev.oneuihometweaks
 import kotlin.jvm.JvmRecord
 import kotlin.math.abs
 
-/* A native grid may only be projected into a measured home viewport that can contain it. */
+/** ホームの実測表示領域に収まるかを判定するためのグリッド寸法。 */
 @JvmRecord
 data class DiyGridGeometry(
     val columns: Int,
@@ -31,10 +31,13 @@ data class DiyGridGeometry(
         val insetX = abs((offsetX).toLong())
         val insetY = abs((offsetY).toLong())
         if (insetX > viewportWidth || insetY > viewportHeight) return false
-        // Normal home and DIY home can have different margins. Allow their native inset
-        // difference, plus at most one pixel of rounding per cell, without swapping axes.
-        return (columns).toLong() * cellWidth <= viewportWidth + 2 * insetX + columns &&
-            (rows).toLong() * cellHeight <= viewportHeight + 2 * insetY + rows
+
+        // 通常ホームと DIY ホームの余白差は上下・左右で非対称になるため、片側の差の
+        // 2 倍と表示領域の 1/16 の大きい方を許容し、さらに各セルの丸め誤差を 1px 見込む。
+        val slackX = maxOf(2L * insetX, viewportWidth / 16L)
+        val slackY = maxOf(2L * insetY, viewportHeight / 16L)
+        return columns.toLong() * cellWidth <= viewportWidth + slackX + columns &&
+            rows.toLong() * cellHeight <= viewportHeight + slackY + rows
     }
 
     override fun toString(): String =

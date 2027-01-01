@@ -122,6 +122,26 @@ object DexSymbols {
 
     private val owners = WeakHashMap<ClassLoader, Pair<Long, Group?>>()
 
+    /** JVM テスト中だけ APK 別の照合結果を差し替え、終了時にローダーのキャッシュも戻す。 */
+    internal fun withBindingsForTest(
+        vararg bindings: Pair<String, Map<String, String?>>,
+        block: () -> Unit,
+    ) {
+        val groups = bindings.map { (path, values) -> Group(listOf(path), values) }
+        synchronized(owners) {
+            val previous = snapshot
+            val previousOwners = owners.toMap()
+            snapshot = Snapshot(previous.epoch + 1, groups)
+            try {
+                block()
+            } finally {
+                snapshot = previous
+                owners.clear()
+                owners.putAll(previousOwners)
+            }
+        }
+    }
+
     fun configure(context: Context) {
         if (
             configured ||
@@ -246,29 +266,35 @@ object DexSymbols {
             } catch (_: ClassNotFoundException) {
                 null
             }
+        val key = "C:$name"
         val requested = group(loader)
+        val owner = existing?.let { group(it.classLoader) }
+        // 要求元の証明を優先し、親に委譲された共有クラスは定義元の証明で判断する。
         val source =
-            if (requested?.bindings?.containsKey("C:$name") == true) requested
-            else existing?.let { group(it.classLoader) } ?: requested
-        if (source != null) {
-            val key = "C:$name"
-            if (source.bindings.containsKey(key)) {
-                val actual =
-                    source.bindings[key]
-                        ?: throw ClassNotFoundException("Unproven updated class: $name")
-                val resolved = Class.forName(actual, false, loader)
-                // 改名したクラスは親ローダーの別 APK と衝突し得る。同名の共有依存先は通常の親委譲を維持する。
-                if (actual != name && group(resolved.classLoader) !== source) {
-                    throw ClassNotFoundException("Updated class belongs to another APK: $name")
-                }
-                return if (initialize) Class.forName(actual, true, loader) else resolved
+            when {
+                requested?.bindings?.get(key) != null -> requested
+                owner != null && owner !== requested -> owner
+                existing != null -> requested
+                else -> null
             }
+        if (source != null && source.bindings.containsKey(key)) {
+            val actual =
+                source.bindings[key]
+                    ?: throw ClassNotFoundException("Unproven updated class: $name")
+            val resolved = Class.forName(actual, false, loader)
+            // 改名したクラスは親ローダーの別 APK と衝突し得る。同名の共有依存先は通常の親委譲を維持する。
+            if (actual != name && group(resolved.classLoader) !== source) {
+                throw ClassNotFoundException("Updated class belongs to another APK: $name")
+            }
+            return if (initialize) Class.forName(actual, true, loader) else resolved
         }
         if (existing != null) return if (initialize) Class.forName(name, true, loader) else existing
+        // 元の名前で見つからない場合に限り、別 APK が証明した一意の改名先を探す。
         val candidates =
             snapshot.groups
                 .mapNotNull { candidate ->
-                    val actual = candidate.bindings["C:$name"] ?: return@mapNotNull null
+                    if (candidate === requested) return@mapNotNull null
+                    val actual = candidate.bindings[key] ?: return@mapNotNull null
                     val type =
                         try {
                             Class.forName(actual, false, loader)

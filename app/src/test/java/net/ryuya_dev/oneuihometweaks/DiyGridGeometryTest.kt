@@ -12,6 +12,20 @@ class DiyGridGeometryTest {
     }
 
     @Test
+    fun asymmetricVerticalMarginsAllowMeasuredS26UltraGridButRejectExcessHeight() {
+        assertTrue(DiyGridGeometry(7, 7, 190, 353, 0, 40, false).fits(1330, 2375))
+        assertFalse(DiyGridGeometry(7, 7, 190, 400, 0, 40, false).fits(1330, 2375))
+    }
+
+    @Test
+    fun marginAllowanceUsesTheLargerOfDoubleInsetAndOneSixteenthOfViewport() {
+        assertTrue(DiyGridGeometry(7, 7, 202, 361, 0, 40, false).fits(1330, 2375))
+        assertFalse(DiyGridGeometry(7, 7, 203, 361, 0, 40, false).fits(1330, 2375))
+        assertFalse(DiyGridGeometry(7, 7, 202, 362, 0, 40, false).fits(1330, 2375))
+        assertTrue(DiyGridGeometry(7, 7, 210, 339, -70, 0, false).fits(1330, 2375))
+    }
+
+    @Test
     fun observedWideCellsCannotRearrangePortraitIcons() {
         val source =
             List.of<GridSnapPlan.Item?>(
