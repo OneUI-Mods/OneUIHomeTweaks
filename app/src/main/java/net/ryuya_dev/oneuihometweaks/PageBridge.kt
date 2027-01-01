@@ -2,14 +2,16 @@ package net.ryuya_dev.oneuihometweaks
 
 import android.app.Activity
 import android.app.WallpaperManager
+import android.appwidget.AppWidgetHostView
 import android.content.Context
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings.System
 import android.view.Choreographer
 import android.view.View
-import android.view.ViewTreeObserver
-import android.provider.Settings.System
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
@@ -21,18 +23,61 @@ import java.util.ArrayList
 import java.util.function.Consumer
 import kotlin.concurrent.Volatile
 import kotlin.math.abs
-import kotlin.math.log
 import kotlin.math.max
-import kotlin.math.round
+
+/** 同じワークスペースのレイアウト待ちを一度に一件、連続で三回までに制限する。 */
+internal class PageLayoutRetry {
+    companion object {
+        const val NO_POSITIONS = "no distinct page positions"
+        const val HIDDEN = "workspace is hidden or on another display"
+        private const val MAX_RETRIES = 3
+    }
+
+    private var attempts = 0
+    val hasAttempts: Boolean get() = attempts > 0
+    var pending = false
+        private set
+
+    fun schedule(reason: String): Boolean {
+        if (pending || attempts >= MAX_RETRIES) return false
+        if (reason != NO_POSITIONS && reason != HIDDEN) return false
+        attempts++
+        pending = true
+        return true
+    }
+
+    fun clear(resetAttempts: Boolean) {
+        pending = false
+        if (resetAttempts) attempts = 0
+    }
+}
 
 /* ホーム標準のオフセットを送り、壁紙への疑似スワイプは行わない。 */
 class PageBridge {
     companion object {
         internal const val WORKSPACE = "com.honeyspace.ui.honeypots.workspace.presentation.WorkspaceFastRecyclerView"
+        private const val FREE_GRID = "com.honeyspace.ui.honeypots.freegrid.presentation.FreeGridFastRecyclerView"
+        private const val HOME_UP = "com.samsung.android.app.homestar"
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var enabled: Boolean = false
     private var last: WeakReference<ViewGroup?> = WeakReference<ViewGroup?>(null)
+    private val layoutRetry = PageLayoutRetry()
+    private val retryOnLayout = View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+        val workspace = last.get()
+        if (layoutRetry.pending && workspace != null && workspace === view) {
+            removeLayoutRetry(resetAttempts = false)
+            if (workspace.isAttachedToWindow) request(workspace)
+        }
+    }
+    private val cancelOnDetach = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: View) = Unit
+
+        override fun onViewDetachedFromWindow(view: View) {
+            if (last.get() === view) removeLayoutRetry(resetAttempts = false)
+        }
+    }
     private var pendingView: WeakReference<ViewGroup?>? = null
     private var frameScheduled = false
     private val sendWallpaperOffset = Choreographer.FrameCallback {
@@ -43,7 +88,7 @@ class PageBridge {
     }
     private var pagePositions = IntArray(0)
     private var failed: Boolean = false
-    private var pageHooksInstalled = false
+    @Volatile private var workspaceClass: Class<*>? = null
     private var scrollForPage: Method? = null
     private var cellType: Method? = null
     private var spaceInfo: Method? = null
@@ -54,15 +99,15 @@ class PageBridge {
     private var visibleCount: Method? = null
     private var cells: Class<*>? = null
     private var indexedCellType: Method? = null
-    private var freeGrid: PageBridge? = null
+    @Volatile private var freeGrid: PageBridge? = null
     private var isFreeGrid: Boolean = false
-    private var discovering: Boolean = false
-    private var discoveryFailed: Boolean = false
-    private var homeActivity: WeakReference<Activity?> = WeakReference<Activity?>(null)
+    @Volatile private var discovering: Boolean = false
+    @Volatile private var discoveryFailed: Boolean = false
+    @Volatile private var homeActivity: WeakReference<Activity?> = WeakReference<Activity?>(null)
     private var focusObserver = WeakReference<ViewTreeObserver>(null)
     private var focusDecor = WeakReference<View>(null)
     private val homeFocus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
-        if (focused) requestCurrentWorkspace()
+        if (focused) refreshWorkspaces()
     }
     private var lastReport: String = ""
     @Volatile private var onOffsetSent: (() -> Unit)? = null
@@ -132,8 +177,8 @@ class PageBridge {
         check(ModernHook.deoptimize(scrollCaller)) { "Failed to deoptimize workspace scroll caller" }
         val events: ModernHook.Callback =
             object : ModernHook.Callback() {
-                override fun afterHookedMethod(p: ModernHook.Param) {
-                    if (!p.hasThrowable()) request(p.thisObject as ViewGroup)
+                override fun afterHookedMethod(param: ModernHook.Param) {
+                    if (!param.hasThrowable()) request(param.thisObject as ViewGroup)
                 }
             }
         val installed = ArrayList<ModernHook.Handle?>()
@@ -149,7 +194,7 @@ class PageBridge {
                             Float::class.javaPrimitiveType,
                         ),
                     object : ModernHook.Callback() {
-                        override fun beforeHookedMethod(p: ModernHook.Param) {
+                        override fun beforeHookedMethod(param: ModernHook.Param) {
                             if (
                                 !enabled ||
                                     failed ||
@@ -168,15 +213,18 @@ class PageBridge {
                             val view = bridge.last.get() ?: return
                             try {
                                 val position = bridge.position(view) ?: return
-                                if (p.args[0] !== position.token) return
-                                val incoming = p.args[1] as? Float ?: return
+                                if (param.args[0] !== position.token) return
+                                val incoming = param.args[1] as? Float ?: return
                                 // 送信元固有のステップ幅を、両方の値が標準の IPC で送られる前に同じインスタンスで補正する。
-                                (p.thisObject as WallpaperManager).setWallpaperOffsetSteps(
+                                (param.thisObject as WallpaperManager).setWallpaperOffsetSteps(
                                     position.step,
                                     0f,
                                 )
-                                p.args[1] = position.offset
-                                p.args[2] = 0.5f
+                                param.args[1] = position.offset
+                                param.args[2] = 0.5f
+                                if (bridge.layoutRetry.hasAttempts) {
+                                    param.setObjectExtra("pageLayoutRetry", bridge)
+                                }
                                 if (abs(incoming - position.offset) > 0.001f) {
                                     correctedNativeWrites++
                                     if (correctedNativeWrites <= 4)
@@ -190,6 +238,13 @@ class PageBridge {
                                 HookEntry.log(
                                     "PAGE_NATIVE_WRITE_UNAVAILABLE ${error.javaClass.simpleName}"
                                 )
+                            }
+                        }
+
+                        override fun afterHookedMethod(param: ModernHook.Param) {
+                            // ホーム側の補正済み送信が先に成功した場合も、レイアウト待ちを終える。
+                            if (!param.hasThrowable()) {
+                                (param.getObjectExtra("pageLayoutRetry") as? PageBridge)?.removeLayoutRetry()
                             }
                         }
                     },
@@ -222,7 +277,7 @@ class PageBridge {
             for (h in installed) h!!.unhook()
             throw t
         }
-        pageHooksInstalled = true
+        workspaceClass = workspace
         try {
             installHomeUp(loader)
         } catch (error: Exception) {
@@ -230,6 +285,7 @@ class PageBridge {
         } catch (error: LinkageError) {
             HookEntry.log("PAGE_HOME_UP_UNAVAILABLE $error")
         }
+        if (homeActivity.get() != null) mainHandler.post { attachExistingWorkspaces() }
         HookEntry.log("PAGE_HOOK_READY standard offsets")
     }
 
@@ -239,68 +295,81 @@ class PageBridge {
         ModernHook.hookAllConstructors(
             plugin,
             object : ModernHook.Callback() {
-                override fun afterHookedMethod(p: ModernHook.Param) {
-                    val patternPrefix0 = p.hasThrowable() || freeGrid != null || p.args.size != 3
-                    val ctx = if (!patternPrefix0) p.args[0] as? Context else null
-                    val patternPrefix1 = patternPrefix0 || ctx == null
-                    val pluginLoader = if (!patternPrefix1) p.args[2] as? ClassLoader else null
-                    if (
-                        patternPrefix1 ||
-                            pluginLoader == null ||
-                            "com.samsung.android.app.homestar" != ctx.getPackageName()
-                    )
-                        return
-                    discoverFreeGrid(ctx, pluginLoader)
+                override fun afterHookedMethod(param: ModernHook.Param) {
+                    if (param.hasThrowable() || !canDiscoverFreeGrid() || param.args.size != 3) return
+                    val context = param.args[0] as? Context ?: return
+                    val pluginLoader = param.args[2] as? ClassLoader ?: return
+                    if (context.packageName == HOME_UP) discoverFreeGrid(context, pluginLoader)
                 }
             },
         )
         ModernHook.hookMethod(
             plugin.compatibleDeclaredMethod("getClassLoader"),
             object : ModernHook.Callback() {
-                override fun afterHookedMethod(p: ModernHook.Param) {
-                    val patternPrefix2 =
-                        p.hasThrowable() || freeGrid != null || discovering || discoveryFailed
-                    val pluginLoader = if (!patternPrefix2) p.getResult() as? ClassLoader else null
-                    if (
-                        patternPrefix2 ||
-                            pluginLoader == null ||
-                            p.thisObject !is Context ||
-                            "com.samsung.android.app.homestar" !=
-                                (p.thisObject as Context).getPackageName()
-                    )
-                        return
-                    discoverFreeGrid(p.thisObject, pluginLoader)
+                override fun afterHookedMethod(param: ModernHook.Param) {
+                    if (param.hasThrowable() || !canDiscoverFreeGrid()) return
+                    val context = param.thisObject as? Context ?: return
+                    val pluginLoader = param.getResult() as? ClassLoader ?: return
+                    if (context.packageName == HOME_UP) discoverFreeGrid(context, pluginLoader)
                 }
             },
         )
         HookEntry.log("PAGE_HOME_UP_READY")
     }
 
+    private fun canDiscoverFreeGrid(): Boolean =
+        workspaceClass != null && freeGrid == null && !discovering && !discoveryFailed
+
     private fun discoverFreeGrid(context: Context, loader: ClassLoader) {
-        if (discovering || discoveryFailed || freeGrid != null) return
-        discovering = true
-        DiscoveryRetryRunner.feature("FREEGRID_PAGE", onComplete = {
+        // プラグインの生成とホームの探索が別スレッドで重なっても一度だけ検証する。
+        synchronized(this) {
+            if (!canDiscoverFreeGrid()) return
+            discovering = true
+        }
+        // ビューのコンテキストがランチャー側でも、検証対象は必ず Home Up の APK にする。
+        val apk = runCatching {
+            if (context.packageName == HOME_UP) context.applicationInfo.sourceDir
+            else context.packageManager.getApplicationInfo(HOME_UP, 0).sourceDir
+        }.getOrNull()
+        if (apk.isNullOrBlank()) {
             discovering = false
-            discoveryFailed = !it
-        }) {
-            if (freeGrid == null) {
-                val name = "com.honeyspace.ui.honeypots.freegrid.presentation.FreeGridFastRecyclerView"
-                DexEvidence.verifyScrollContract(context.applicationInfo.sourceDir, name)
-                attachFreeGrid(DexSymbols.findClass(name, false, loader))
+            return
+        }
+        DiscoveryRetryRunner.feature(
+            "FREEGRID_PAGE",
+            onComplete = {
+                discoveryFailed = !it
+                discovering = false
+            },
+            post = { retry -> if (workspaceClass != null) mainHandler.post(retry) },
+        ) {
+            if (workspaceClass != null && freeGrid == null) {
+                DexEvidence.verifyScrollContract(apk, FREE_GRID)
+                attachFreeGrid(DexSymbols.findClass(FREE_GRID, false, loader))
             }
             true
         }
     }
 
-    private fun attachFreeGrid(workspace: Class<*>): PageBridge = PageBridge().also {
-        it.isFreeGrid = true
-        it.homeActivity = homeActivity
-        it.freeGridObserver = freeGridObserver
-        it.freeGridClassObserver = freeGridClassObserver
-        it.setOnOffsetSent(onOffsetSent)
-        it.installFreeGrid(workspace)
-        freeGrid = it
-        it.setEnabled(enabled)
+    @Synchronized
+    private fun attachFreeGrid(workspace: Class<*>): PageBridge {
+        freeGrid?.let { return it }
+        val bridge = PageBridge()
+        bridge.isFreeGrid = true
+        bridge.homeActivity = homeActivity
+        bridge.freeGridObserver = freeGridObserver
+        bridge.freeGridClassObserver = freeGridClassObserver
+        bridge.installFreeGrid(workspace)
+        freeGrid = bridge
+        // フックの登録中に接続が済んだビューも、最新のホーム画面から拾い直す。
+        mainHandler.post {
+            if (freeGrid !== bridge) return@post
+            bridge.homeActivity = homeActivity
+            bridge.enabled = enabled
+            bridge.setOnOffsetSent(onOffsetSent)
+            refreshWorkspaces()
+        }
+        return bridge
     }
 
     @Throws(Exception::class)
@@ -318,8 +387,8 @@ class PageBridge {
         val installed = ArrayList<ModernHook.Handle?>()
         val events: ModernHook.Callback =
             object : ModernHook.Callback() {
-                override fun afterHookedMethod(p: ModernHook.Param) {
-                    if (!p.hasThrowable()) request(p.thisObject as ViewGroup)
+                override fun afterHookedMethod(param: ModernHook.Param) {
+                    if (!param.hasThrowable()) request(param.thisObject as ViewGroup)
                 }
             }
         try {
@@ -357,9 +426,13 @@ class PageBridge {
         val before: Boolean = enabled
         enabled = value
         if (!isFreeGrid && before && !value) restoreNativePosition()
-        if (freeGrid != null) freeGrid!!.setEnabled(value)
-        val view = last.get()
-        if (value && view != null) request(view)
+        freeGrid?.enabled = value
+        if (value) {
+            refreshWorkspaces()
+        } else {
+            removeLayoutRetry()
+            freeGrid?.removeLayoutRetry()
+        }
     }
 
     private fun restoreNativePosition() {
@@ -394,7 +467,7 @@ class PageBridge {
         arrayOf(last, freeGrid?.last ?: WeakReference(null))
 
     internal fun restoreObservations(saved: Any?) {
-        if (!pageHooksInstalled) return
+        if (workspaceClass == null) return
         val state = saved as? Array<*> ?: return
         fun view(index: Int) = (state.getOrNull(index) as? WeakReference<*>)?.get() as? ViewGroup
         view(0)?.takeIf(ViewGroup::isAttachedToWindow)?.let(::request)
@@ -406,6 +479,9 @@ class PageBridge {
 
     internal fun closeForReload() {
         enabled = false
+        workspaceClass = null
+        mainHandler.removeCallbacksAndMessages(null)
+        removeLayoutRetry()
         onOffsetSent = null
         if (frameScheduled) {
             Choreographer.getInstance().removeFrameCallback(sendWallpaperOffset)
@@ -434,12 +510,14 @@ class PageBridge {
         }
         homeActivity = WeakReference(activity)
         freeGrid?.homeActivity = homeActivity
-        requestCurrentWorkspace()
+        refreshWorkspaces()
     }
 
     fun clearHomeWindow(activity: Activity) {
         if (homeActivity.get() !== activity) return
         homeActivity.clear()
+        forgetWorkspace()
+        freeGrid?.forgetWorkspace()
         removeFocusListener()
     }
 
@@ -453,9 +531,72 @@ class PageBridge {
         focusDecor.clear()
     }
 
-    private fun requestCurrentWorkspace() {
-        last.get()?.let(::request)
-        freeGrid?.let { bridge -> bridge.last.get()?.let(bridge::request) }
+    private fun forgetWorkspace() {
+        removeLayoutRetry()
+        pendingView = null
+        last = WeakReference(null)
+    }
+
+    /** 接続時のフックを取り逃した場合だけ、ホームの既存ビューを探す。 */
+    private fun attachExistingWorkspaces() {
+        val workspace = workspaceClass ?: return
+        val activity = homeActivity.get()?.takeUnless { it.isDestroyed } ?: return
+        val decor = activity.window.decorView as? ViewGroup ?: return
+        if (!decor.isAttachedToWindow) return
+        val token = decor.windowToken
+        fun needsView(bridge: PageBridge): Boolean {
+            val view = bridge.last.get() ?: return true
+            if (view.isAttachedToWindow && view.windowToken === token) return false
+            bridge.forgetWorkspace()
+            return true
+        }
+
+        var findWorkspace = needsView(this)
+        var findFreeGrid = freeGrid?.let(::needsView) ?: canDiscoverFreeGrid()
+        if (!findWorkspace && !findFreeGrid) return
+
+        fun visit(view: ViewGroup) {
+            if (!view.isAttachedToWindow || view is AppWidgetHostView) return
+            val type = view.javaClass
+            val name = type.name
+            if (name.endsWith("WidgetHostViewContainer") || name.endsWith("StackedWidgetContainer")) return
+            // ページ配下のアイコンやウィジェットは探索しない。
+            if (name == FREE_GRID || freeGrid?.freeGridClass?.isInstance(view) == true) {
+                if (findFreeGrid) {
+                    findFreeGrid = false
+                    val bridge = freeGrid
+                    if (bridge != null) bridge.request(view)
+                    else type.classLoader?.let { discoverFreeGrid(view.context, it) }
+                }
+                return
+            }
+            if (name == WORKSPACE || workspace.isInstance(view)) {
+                if (findWorkspace) {
+                    findWorkspace = false
+                    request(view)
+                }
+                return
+            }
+            for (index in 0 until view.childCount) {
+                if (!findWorkspace && !findFreeGrid) return
+                visit(view.getChildAt(index) as? ViewGroup ?: continue)
+            }
+        }
+        visit(decor)
+    }
+
+    private fun refreshWorkspaces() {
+        if (Looper.myLooper() !== Looper.getMainLooper()) return
+        val current = last.get()
+        val currentGrid = freeGrid?.last?.get()
+        attachExistingWorkspaces()
+        requestCurrentWorkspace(current)
+        freeGrid?.requestCurrentWorkspace(currentGrid)
+    }
+
+    private fun requestCurrentWorkspace(previous: ViewGroup?) {
+        // 新たに見つけたビューには探索時に通知済みなので、以前からの接続だけ再送する。
+        if (previous != null && previous === last.get()) request(previous)
     }
 
     private fun visible(): Boolean {
@@ -470,7 +611,10 @@ class PageBridge {
             val expected = owner.getWindow().getDecorView().getWindowToken()
             if (expected != null && view.getWindowToken() !== expected) return
         }
-        if (last.get() !== view) last = WeakReference(view)
+        if (last.get() !== view) {
+            removeLayoutRetry()
+            last = WeakReference(view)
+        }
         if (isFreeGrid) freeGridObserver?.accept(view)
         if (!enabled || failed) return
         pendingView = last
@@ -481,7 +625,22 @@ class PageBridge {
         }
     }
 
+    private fun removeLayoutRetry(resetAttempts: Boolean = true) {
+        if (layoutRetry.pending) {
+            last.get()?.let { view ->
+                view.removeOnLayoutChangeListener(retryOnLayout)
+                view.removeOnAttachStateChangeListener(cancelOnDetach)
+            }
+        }
+        layoutRetry.clear(resetAttempts)
+    }
+
     private fun skip(reason: String): Position? {
+        val view = last.get()
+        if (view != null && view.isAttachedToWindow && layoutRetry.schedule(reason)) {
+            view.addOnLayoutChangeListener(retryOnLayout)
+            view.addOnAttachStateChangeListener(cancelOnDetach)
+        }
         if (lastSkipped != reason) {
             lastSkipped = reason
             HookEntry.log("PAGE_POSITION_WAIT freeGrid=$isFreeGrid reason=$reason")
@@ -509,7 +668,7 @@ class PageBridge {
                 view.getDisplay() == null ||
                 view.getDisplay().getDisplayId() != 0
         )
-            return skip("workspace is hidden or on another display")
+            return skip(PageLayoutRetry.HIDDEN)
         val info = spaceInfo!!.invoke(view)
         val generation = DexSymbols.generation
         if (spaceType !== info.javaClass || spaceGeneration != generation) {
@@ -541,7 +700,7 @@ class PageBridge {
                 pagePositions[count++] = scrollForPage!!.invoke(view, i) as Int
         }
         if (count == 0 || (count > 1 && pagePositions[0] == pagePositions[count - 1]))
-            return skip("no distinct page positions")
+            return skip(PageLayoutRetry.NO_POSITIONS)
 
         val offset = PagePolicy.offset(view.scrollX, pagePositions, count)
         val step = if (count > 1) 1f / (count - 1) else 0f
@@ -561,6 +720,7 @@ class PageBridge {
             } finally {
                 ownWallpaperWrite.set(previous)
             }
+            removeLayoutRetry()
             onOffsetSent?.invoke()
             val offset = position.offset
             val step = position.step
@@ -582,6 +742,7 @@ class PageBridge {
             }
         } catch (t: Throwable) {
             failed = true
+            removeLayoutRetry()
             HookEntry.log("PAGE_DISABLED " + t.javaClass.simpleName + ": " + t.message)
         }
     }
