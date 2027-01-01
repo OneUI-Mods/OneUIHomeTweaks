@@ -14,6 +14,14 @@ data class DiyGridGeometry(
     val offsetY: Int,
     val landscape: Boolean,
 ) {
+    data class Fitted(
+        val geometry: DiyGridGeometry,
+        val cellWidthDelta: Int,
+        val cellHeightDelta: Int,
+    ) {
+        val adjusted: Boolean get() = cellWidthDelta != 0 || cellHeightDelta != 0
+    }
+
     fun fits(viewportWidth: Int, viewportHeight: Int): Boolean {
         if (
             landscape ||
@@ -38,6 +46,28 @@ data class DiyGridGeometry(
         val slackY = maxOf(2L * insetY, viewportHeight / 16L)
         return columns.toLong() * cellWidth <= viewportWidth + slackX + columns &&
             rows.toLong() * cellHeight <= viewportHeight + slackY + rows
+    }
+
+    /** 向きと寸法を検証した後、丸め誤差を超えて右端・下端からはみ出す軸だけを補正する。 */
+    fun fitViewport(viewportWidth: Int, viewportHeight: Int): Fitted? {
+        if (!fits(viewportWidth, viewportHeight)) return null
+        val overflowsX =
+            offsetX >= 0 && offsetX.toLong() + columns.toLong() * cellWidth > viewportWidth.toLong() + columns
+        val overflowsY =
+            offsetY >= 0 && offsetY.toLong() + rows.toLong() * cellHeight > viewportHeight.toLong() + rows
+        val nextCellWidth = if (overflowsX) viewportWidth / columns else cellWidth
+        val nextCellHeight = if (overflowsY) viewportHeight / rows else cellHeight
+        if (nextCellWidth < 1 || nextCellHeight < 1) return null
+        return Fitted(
+            geometry = copy(
+                cellWidth = nextCellWidth,
+                cellHeight = nextCellHeight,
+                offsetX = if (overflowsX) 0 else offsetX,
+                offsetY = if (overflowsY) 0 else offsetY,
+            ),
+            cellWidthDelta = cellWidth - nextCellWidth,
+            cellHeightDelta = cellHeight - nextCellHeight,
+        )
     }
 
     override fun toString(): String =

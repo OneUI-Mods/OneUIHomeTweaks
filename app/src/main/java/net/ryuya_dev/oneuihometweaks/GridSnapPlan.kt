@@ -8,9 +8,10 @@ import java.util.function.ToIntFunction
 import kotlin.jvm.JvmRecord
 import kotlin.jvm.JvmStatic
 
-/* Plans a page atomically: no duplicate cells, no moving widgets, no partial overflow plans. */
+/** ウィジェットは動かさず、対象が重複なく収まるページだけにセルを割り当てる。 */
 object GridSnapPlan {
-    @JvmStatic /* A user move reserves every other icon's current slot, including large folders. */
+    /** 移動中は大きいフォルダーを含む他のアイコンのセルをすべて確保する。 */
+    @JvmStatic
     fun move(
         columns: Int,
         rows: Int,
@@ -18,6 +19,17 @@ object GridSnapPlan {
         height: Int,
         item: GridSnapPlan.Item,
         occupiedSlots: MutableCollection<GridSnapPlan.Slot?>,
+    ): GridSnapPlan.Slot? = move(columns, rows, width, height, item, occupiedSlots, permitted = null)
+
+    @JvmStatic
+    fun move(
+        columns: Int,
+        rows: Int,
+        width: Int,
+        height: Int,
+        item: Item,
+        occupiedSlots: MutableCollection<Slot?>,
+        permitted: ((Item, Slot) -> Boolean)?,
     ): GridSnapPlan.Slot? {
         if (
             columns < 1 ||
@@ -39,20 +51,7 @@ object GridSnapPlan {
                 return null
             GridSnapPlan.occupy(occupied, other!!)
         }
-        var best: GridSnapPlan.Slot? = null
-        var distance: Double = Double.POSITIVE_INFINITY
-        for (row in 0..rows - item.spanY) for (column in 0..columns - item.spanX) {
-            if (!GridSnapPlan.free(occupied, column, row, item)) continue
-            val candidate = GridSnapPlan.slot(item, column, row, width, height)
-            val dx: Double = (candidate!!.x).toDouble() - item.x
-            val dy: Double = (candidate!!.y).toDouble() - item.y
-            val next: Double = dx * dx + dy * dy
-            if (next < distance) {
-                distance = next
-                best = candidate
-            }
-        }
-        return best
+        return nearestFree(occupied, item, width, height, permitted)
     }
 
     @JvmStatic
@@ -63,6 +62,18 @@ object GridSnapPlan {
         cellHeight: Int,
         items: MutableList<GridSnapPlan.Item?>?,
         previous: MutableMap<Int?, GridSnapPlan.Slot?>,
+    ): MutableMap<Int?, GridSnapPlan.Slot?>? =
+        build(columns, rows, cellWidth, cellHeight, items, previous, permitted = null)
+
+    @JvmStatic
+    fun build(
+        columns: Int,
+        rows: Int,
+        cellWidth: Int,
+        cellHeight: Int,
+        items: MutableList<Item?>?,
+        previous: MutableMap<Int?, Slot?>,
+        permitted: ((Item, Slot) -> Boolean)?,
     ): MutableMap<Int?, GridSnapPlan.Slot?>? {
         if (
             columns < 1 ||
@@ -86,7 +97,7 @@ object GridSnapPlan {
         )
             return null
         pending.sortWith(Comparator.comparingInt<GridSnapPlan.Item?>(GridSnapPlan.Item::id))
-        // Keep unchanged placements stable when another item moves, is added or is removed.
+        // ウィジェットの移動後も使えるセルに限り、変更のないアイコンの位置を維持する。
         val iterator = pending.iterator()
         while (iterator.hasNext()) {
             val item = iterator.next()
@@ -96,39 +107,60 @@ object GridSnapPlan {
                     item == old.source &&
                     GridSnapPlan.free(occupied, old.column, old.row, item!!)
             ) {
-                val slot = GridSnapPlan.slot(item!!, old.column, old.row, cellWidth, cellHeight)
-                result.put(item!!.id, slot)
-                GridSnapPlan.occupy(occupied, slot!!)
+                val slot = slot(item, old.column, old.row, cellWidth, cellHeight)
+                if (permitted?.invoke(item, slot) == false) continue
+                result[item.id] = slot
+                occupy(occupied, slot)
                 iterator.remove()
             }
         }
-        // Large folders first, then stable IDs. A full page fails closed instead of overlapping
-        // icons.
+        // 大きいフォルダーを優先し、同じ面積なら識別子順に配置する。
         pending.sortWith(
             Comparator.comparingInt<GridSnapPlan.Item?>(
                     ToIntFunction { i: GridSnapPlan.Item? -> -(i!!.spanX * i!!.spanY) },
                 )
                 .thenComparingInt { item -> checkNotNull(item).id },
         )
-        for (item in pending) {
-            var best: GridSnapPlan.Slot? = null
-            var distance: Double = Double.POSITIVE_INFINITY
-            for (row in 0..rows - item!!.spanY) for (column in 0..columns - item!!.spanX) {
-                if (!GridSnapPlan.free(occupied, column, row, item!!)) continue
-                val candidate = GridSnapPlan.slot(item!!, column, row, cellWidth, cellHeight)
-                val dx: Double = (candidate!!.x).toDouble() - item!!.x
-                val dy: Double = (candidate!!.y).toDouble() - item!!.y
-                val next: Double = dx * dx + dy * dy
-                if (next < distance) {
-                    distance = next
-                    best = candidate
-                }
-            }
-            if (best == null) return null
-            result.put(item!!.id, best)
-            GridSnapPlan.occupy(occupied, best)
+        for (entry in pending) {
+            val item = checkNotNull(entry)
+            // 許可された空きがない場合だけ、このアイコンの投影可否を後段のガードに委ねる。
+            val best = nearestFree(occupied, item, cellWidth, cellHeight, permitted, allowFallback = true)
+                ?: return null
+            result[item.id] = best
+            occupy(occupied, best)
         }
         return result
+    }
+
+    private fun nearestFree(
+        occupied: Array<BooleanArray?>,
+        item: Item,
+        width: Int,
+        height: Int,
+        permitted: ((Item, Slot) -> Boolean)?,
+        allowFallback: Boolean = false,
+    ): Slot? {
+        var best: Slot? = null
+        var distance = Double.POSITIVE_INFINITY
+        var fallback: Slot? = null
+        var fallbackDistance = Double.POSITIVE_INFINITY
+        val columns = occupied[0]!!.size
+        for (row in 0..occupied.size - item.spanY) for (column in 0..columns - item.spanX) {
+            if (!free(occupied, column, row, item)) continue
+            val candidate = slot(item, column, row, width, height)
+            val dx = candidate.x.toDouble() - item.x
+            val dy = candidate.y.toDouble() - item.y
+            val next = dx * dx + dy * dy
+            if (next >= distance) continue
+            if (permitted?.invoke(item, candidate) != false) {
+                best = candidate
+                distance = next
+            } else if (allowFallback && best == null && next < fallbackDistance) {
+                fallback = candidate
+                fallbackDistance = next
+            }
+        }
+        return best ?: fallback
     }
 
     @JvmStatic
@@ -138,7 +170,7 @@ object GridSnapPlan {
         row: Int,
         width: Int,
         height: Int,
-    ): GridSnapPlan.Slot? {
+    ): GridSnapPlan.Slot {
         return GridSnapPlan.Slot(
             column,
             row,

@@ -7,6 +7,82 @@ import org.junit.Test
 
 class DiyGridGeometryTest {
     @Test
+    fun s26UltraFitsOnlyTheOverflowingHeightAndCentersTheLastRow() {
+        val native = DiyGridGeometry(7, 7, 190, 353, 0, 40, false)
+        val fitted = requireNotNull(native.fitViewport(1330, 2375))
+        assertEquals(DiyGridGeometry(7, 7, 190, 339, 0, 0, false), fitted.geometry)
+        assertEquals(0, fitted.cellWidthDelta)
+        assertEquals(14, fitted.cellHeightDelta)
+        assertTrue(fitted.adjusted)
+        val top = fitted.geometry.offsetY + 6 * fitted.geometry.cellHeight + 68 - fitted.cellHeightDelta / 2
+        assertEquals(2095, top)
+        assertEquals(2313, top + 218)
+    }
+
+    @Test
+    fun fittingPreservesNativeMarginsNegativeOffsetsAndRounding() {
+        for (native in listOf(
+            DiyGridGeometry(7, 7, 190, 339, 0, 0, false),
+            DiyGridGeometry(7, 7, 200, 339, -35, 0, false),
+            DiyGridGeometry(7, 7, 190, 353, 0, -40, false),
+            DiyGridGeometry(7, 7, 191, 340, 0, 0, false),
+            DiyGridGeometry(7, 7, 190, 339, 7, 9, false),
+            DiyGridGeometry(5, 8, 250, 280, 20, 40, false),
+        )) {
+            val fitted = requireNotNull(native.fitViewport(1330, 2375))
+            assertEquals(DiyGridGeometry.Fitted(native, 0, 0), fitted)
+            assertFalse(fitted.adjusted)
+        }
+    }
+
+    @Test
+    fun horizontalOverflowLeavesTheVerticalOriginAndSizeIntact() {
+        val native = DiyGridGeometry(7, 7, 200, 330, 12, 30, false)
+        val fitted = requireNotNull(native.fitViewport(1330, 2375))
+        assertEquals(native.copy(cellWidth = 190, offsetX = 0), fitted.geometry)
+        assertEquals(10, fitted.cellWidthDelta)
+        assertEquals(0, fitted.cellHeightDelta)
+        assertTrue(fitted.adjusted)
+    }
+
+    @Test
+    fun fittingBothAxesUsesTheActualColumnAndRowCounts() {
+        val native = DiyGridGeometry(5, 8, 280, 310, 8, 10, false)
+        val fitted = requireNotNull(native.fitViewport(1330, 2375))
+        assertEquals(DiyGridGeometry(5, 8, 266, 296, 0, 0, false), fitted.geometry)
+        assertEquals(14, fitted.cellWidthDelta)
+        assertEquals(14, fitted.cellHeightDelta)
+        assertFalse(requireNotNull(fitted.geometry.fitViewport(1330, 2375)).adjusted)
+    }
+
+    @Test
+    fun offsetAloneCanExceedTheRoundingAllowance() {
+        val native = DiyGridGeometry(7, 7, 190, 339, 8, 10, false)
+        val fitted = requireNotNull(native.fitViewport(1330, 2375))
+        assertEquals(native.copy(offsetX = 0, offsetY = 0), fitted.geometry)
+        assertFalse(fitted.adjusted)
+    }
+
+    @Test
+    fun fittingDoesNotRescueInvalidOrientationDimensionsOrEmptyCells() {
+        val native = DiyGridGeometry(7, 7, 190, 339, 0, 0, false)
+        assertNull(native.copy(cellWidth = 394, cellHeight = 117).fitViewport(1330, 2375))
+        assertNull(native.copy(cellHeight = 400, offsetY = 40).fitViewport(1330, 2375))
+        assertNull(native.copy(landscape = true).fitViewport(1330, 2375))
+        assertNull(native.fitViewport(2375, 1330))
+        assertNull(native.fitViewport(0, 0))
+        assertNull(DiyGridGeometry(7, 7, 2, 1, 4, 0, false).fitViewport(4, 9))
+    }
+
+    @Test
+    fun fittingUsesLongArithmeticAtTheViewportLimit() {
+        val native = DiyGridGeometry(1, 2, 100, 1_073_741_824, 0, 10, false)
+        val fitted = requireNotNull(native.fitViewport(100, Int.MAX_VALUE))
+        assertEquals(Int.MAX_VALUE / 2, fitted.geometry.cellHeight)
+        assertEquals(1, fitted.cellHeightDelta)
+    }
+
+    @Test
     fun portraitHomeAcceptsItsMeasuredNativeGrid() {
         assertTrue(DiyGridGeometry(7, 7, 190, 339, 0, 0, false).fits(1330, 2375))
     }

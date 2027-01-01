@@ -12,6 +12,102 @@ import org.junit.Test
 
 class GridSnapPlanTest {
     @Test
+    fun blockedNearestCellUsesTheClosestPermittedGridPoint() {
+        val icon = requireNotNull(item(1, 105, 63))
+        val plan = GridSnapPlan.build(3, 2, 100, 100, mutableListOf(icon), mutableMapOf()) { source, slot ->
+            assertEquals(icon, source)
+            slot.x != 109 || slot.y != 61
+        }
+        assertEquals(GridSnapPlan.Slot(0, 0, 9, 61, icon), plan?.get(1))
+    }
+
+    @Test
+    fun movingAnIconSkipsBothOccupiedAndBlockedCells() {
+        val icon = requireNotNull(item(1, 109, 61))
+        val occupied = mutableListOf<GridSnapPlan.Slot?>(GridSnapPlan.Slot(0, 0, 9, 61, item(2, 9, 61)))
+        val moved = GridSnapPlan.move(3, 1, 100, 100, icon, occupied) { source, slot ->
+            assertEquals(icon, source)
+            assertNotEquals(0, slot.column)
+            slot.column != 1
+        }
+        assertEquals(GridSnapPlan.Slot(2, 0, 209, 61, icon), moved)
+        assertNull(GridSnapPlan.move(3, 1, 100, 100, icon, occupied) { _, _ -> false })
+    }
+
+    @Test
+    fun newlyBlockedPreviousSlotMovesWithoutDisturbingAnUnchangedNeighbor() {
+        val icons = mutableListOf(item(1, 9, 61), item(2, 109, 61))
+        val previous = requireNotNull(GridSnapPlan.build(3, 1, 100, 100, icons, mutableMapOf()))
+        val next = requireNotNull(GridSnapPlan.build(3, 1, 100, 100, icons, previous) { _, slot ->
+            slot.column != 0
+        })
+        assertEquals(0, previous[1]?.column)
+        assertEquals(2, next[1]?.column)
+        assertEquals(previous[2], next[2])
+    }
+
+    @Test
+    fun stableSlotIsCheckedAtItsNewPixelPosition() {
+        val icons = mutableListOf(item(1, 109, 61))
+        val previous = requireNotNull(GridSnapPlan.build(3, 1, 100, 100, icons, mutableMapOf()))
+        val next = GridSnapPlan.build(3, 1, 120, 100, icons, previous) { _, slot -> slot.x != 129 }
+        assertEquals(109, previous[1]?.x)
+        assertEquals(9, next?.get(1)?.x)
+    }
+
+    @Test
+    fun blockedFallbackIsLocalAndDoesNotReserveAnotherIconsPermittedCell() {
+        val icons = mutableListOf(item(1, 109, 61), item(2, 109, 61), item(3, 209, 61))
+        val plan = requireNotNull(GridSnapPlan.build(3, 1, 100, 100, icons, mutableMapOf()) { source, slot ->
+            source.id != 1 && slot.column != 1
+        })
+        assertEquals(1, plan[1]?.column)
+        assertEquals(0, plan[2]?.column)
+        assertEquals(2, plan[3]?.column)
+    }
+
+    @Test
+    fun coveringEveryCellRetainsTheNearestFreePlanButCannotExceedCapacity() {
+        val icons = mutableListOf(item(1, 108, 61), item(2, 110, 61))
+        val original = requireNotNull(GridSnapPlan.build(2, 1, 100, 100, icons, mutableMapOf()))
+        val covered = GridSnapPlan.build(2, 1, 100, 100, icons, original) { _, _ -> false }
+        assertEquals(original, covered)
+        assertEquals(1, covered?.get(1)?.column)
+        assertEquals(0, covered?.get(2)?.column)
+        icons.add(item(3, 9, 61))
+        assertNull(GridSnapPlan.build(2, 1, 100, 100, icons, original) { _, _ -> false })
+    }
+
+    @Test
+    fun sixBlockedSlotsOnAnElevenIconPageAreReassignedToDistinctCells() {
+        val icons = (0..10).mapTo(mutableListOf()) { id ->
+            item(id, 10 + (id % 7) * 190, 62 + (id / 7) * 339)
+        }
+        val previous = requireNotNull(GridSnapPlan.build(7, 7, 190, 339, icons, mutableMapOf()))
+        val plan = requireNotNull(GridSnapPlan.build(7, 7, 190, 339, icons, previous) { _, slot ->
+            slot.column >= 3 || slot.row >= 2
+        })
+        assertEquals(6, plan.count { (id, slot) -> slot != previous[id] })
+        val slots = plan.values.requireNoNulls()
+        assertEquals(11, slots.map { it.column to it.row }.distinct().size)
+        assertTrue(slots.all { it.column >= 3 || it.row >= 2 })
+    }
+
+    @Test
+    fun unrestrictedFilterPreservesOldOverloadsAndRowFirstTies() {
+        val icon = requireNotNull(item(1, 59, 111))
+        val icons = mutableListOf<GridSnapPlan.Item?>(icon)
+        val previous = requireNotNull(GridSnapPlan.build(2, 2, 100, 100, icons, mutableMapOf()))
+        assertEquals(GridSnapPlan.Slot(0, 0, 9, 61, icon), previous[1])
+        assertEquals(previous, GridSnapPlan.build(2, 2, 100, 100, icons, mutableMapOf(), null))
+        assertEquals(previous, GridSnapPlan.build(2, 2, 100, 100, icons, previous) { _, _ -> true })
+        assertEquals(
+            GridSnapPlan.move(2, 2, 100, 100, icon, previous.values),
+            GridSnapPlan.move(2, 2, 100, 100, icon, previous.values, null),
+        )
+    }
+
+    @Test
     fun layoutsAreBoundedUniqueAndIndependentOfInputOrdering() {
         val random = Random(917)
         for (run in 0..99) {

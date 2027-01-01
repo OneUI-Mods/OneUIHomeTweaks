@@ -88,7 +88,7 @@ class DiyGridBridge {
     private val moveRemainders: MutableMap<Any?, PointF?> = WeakHashMap<Any?, PointF?>()
     private val pageLayoutChanges =
         View.OnLayoutChangeListener {
-            _,
+            view,
             left,
             top,
             right,
@@ -97,13 +97,15 @@ class DiyGridBridge {
             oldTop,
             oldRight,
             oldBottom ->
-            if (
-                ready &&
-                    enabled &&
-                    !failed &&
-                    (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop)
-            ) {
+            if (!ready || !enabled || failed) return@OnLayoutChangeListener
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
                 queueRender()
+            } else {
+                // ページの寸法が同じでも、子のウィジェットだけが移動・伸縮することがある。
+                val guard = widgetPlacementGuard ?: return@OnLayoutChangeListener
+                if (view is ViewGroup && view.isAttachedToWindow && guard.checksGridProjection() &&
+                    layouts[view]?.updateWidgetSignature(view, guard) == true
+                ) queueRender()
             }
         }
 
@@ -199,8 +201,11 @@ class DiyGridBridge {
                 "Incomplete model snapshot"
             }
             val id = number(model, "getId")
-            val slot = state.positions.get(id)
-            checkNotNull(slot) { "Page cannot fit normal grid" }
+            checkNotNull(state.positions[id]) { "Page cannot fit normal grid" }
+            // 空きセルがすべて拒否されたアイコンは、明示保存でも表示と同じく元の位置を保つ。
+            val slot = state.position(model)
+            val oldX = number(model, "getPortX")
+            val oldY = number(model, "getPortY")
             val original = call(model, "getToFreeEditInfo")
             check(JavaBoolean.TRUE != call(original!!, "getDelete")) {
                 "Hidden item cannot be saved"
@@ -209,10 +214,10 @@ class DiyGridBridge {
                 GridSavePlan.Entry(
                     id,
                     number(model, "getPageId"),
-                    number(model, "getPortX"),
-                    number(model, "getPortY"),
-                    slot.x,
-                    slot.y,
+                    oldX,
+                    oldY,
+                    slot?.x ?: oldX,
+                    slot?.y ?: oldY,
                     (state.grid.toString() +
                         ":" +
                         state.cell +
@@ -295,6 +300,7 @@ class DiyGridBridge {
     }
 
     internal fun widgetPlacementChanged() {
+        for (state in states.snapshotValues()) state?.dirty = true
         if (enabled && ready && !failed) queueRender()
     }
 
@@ -492,8 +498,8 @@ class DiyGridBridge {
                                             )
                                                 return
                                             try {
-                                                val owner: ViewGroup? = p.thisObject as ViewGroup?
-                                                register(owner!!)
+                                                val owner = p.thisObject as ViewGroup
+                                                register(owner)
                                                 val state = layouts.get(owner)
                                                 if (state == null || !state.valid()) return
                                                 val control: Any? = p.args[0]
@@ -502,10 +508,9 @@ class DiyGridBridge {
                                                 val item: Any? =
                                                     if (ref == null) null else ref.get()
                                                 if (item == null || !eligible(item)) return
-                                                val target: View? =
-                                                    call(control!!, "getTargetView") as View?
-                                                if (target!!.getParent() !== owner) return
-                                                val lp = target!!.getLayoutParams()
+                                                val target = call(control, "getTargetView") as? View ?: return
+                                                if (target.parent !== owner) return
+                                                val lp = target.layoutParams
                                                 val rest =
                                                     moveRemainders.getOrDefault(control, PointF())
                                                 val requested: PointF?
@@ -538,8 +543,12 @@ class DiyGridBridge {
                                                         Math.round(intended.x),
                                                         Math.round(intended.y),
                                                     )
-                                                val snapped =
-                                                    state.snap(item, number(item, "getPageId"), raw)
+                                                val snapped = state.snap(
+                                                    item, number(item, "getPageId"), raw,
+                                                    widgetPlacementGuard?.takeIf { it.checksGridProjection() }?.let { guard ->
+                                                        { _, slot -> guard.permitsIconAt(owner, target, Point(slot.x, slot.y)) }
+                                                    },
+                                                )
                                                 if (snapped == null) return
                                                 if (editLogCount++ < 4)
                                                     HookEntry.log(
@@ -566,7 +575,7 @@ class DiyGridBridge {
                                                         snapped,
                                                         call(lp, "getScale"),
                                                     )
-                                                    target!!.requestLayout()
+                                                    target.requestLayout()
                                                     // 編集枠はアイコンに合わせ、セル未満の移動量を次のイベントに引き継ぐ。
                                                     if (isSync || JavaBoolean.TRUE == p.args[3])
                                                         call(
@@ -614,11 +623,13 @@ class DiyGridBridge {
 
                                             val state = states.get(p.thisObject)
                                             if (state == null || !state.valid()) return
-                                            val snapped =
-                                                state.snap(p.args[0]!!, p.args[2] as Int, desired!!)
-                                            if (snapped != null &&
-                                                widgetPlacementGuard?.permitsSnappedDrop(p.thisObject, snapped) != false
-                                            ) p.args[1] = snapped
+                                            val snapped = state.snap(
+                                                p.args[0]!!, p.args[2] as Int, desired,
+                                                widgetPlacementGuard?.takeIf { it.checksGridProjection() }?.let { guard ->
+                                                    { _, slot -> guard.permitsSnappedDrop(p.thisObject, Point(slot.x, slot.y)) }
+                                                },
+                                            )
+                                            if (snapped != null) p.args[1] = snapped
                                         } catch (error: Throwable) {
                                             disable(error)
                                         }
@@ -903,9 +914,14 @@ class DiyGridBridge {
                 Collections.newSetFromMap<DiyGridBridge.State?>(
                     IdentityHashMap<DiyGridBridge.State?, Boolean?>(),
                 )
-            for ((layout, state) in layouts.snapshotPairs()) {
+            val attached = layouts.snapshotPairs()
+            for ((layout, state) in attached) {
                 if (layout == null || state == null || !layout.isAttachedToWindow) continue
                 if (captured.add(state)) state.capture()
+                widgetPlacementGuard?.let { state.updateWidgetSignature(layout, it) }
+            }
+            for ((layout, state) in attached) {
+                if (layout == null || state == null || !layout.isAttachedToWindow) continue
                 if (enabled && !state.geometryFitsViewport()) {
                     if (layout.width > 0 && layout.height > 0) {
                         invalidGeometry++
@@ -1019,6 +1035,10 @@ class DiyGridBridge {
             check(ModernHook.deoptimize(geometry)) {
                 "Native geometry caller cannot be deoptimized"
             }
+            // 古い Home Up で中間メソッドが見つからなくても、従来の再取得経路は有効にする。
+            runCatching {
+                ModernHook.deoptimize(vm.compatibleDeclaredMethod("getItemSizeBasedOnWorkspace"))
+            }
             hooks.addAll(staged)
             homeGeometryReadsReady = true
             HookEntry.log("DIY_GRID_HOME_GEOMETRY_READY")
@@ -1050,6 +1070,10 @@ class DiyGridBridge {
         @JvmField var geometry: Any? = null
         @JvmField var dimensions: DiyGridGeometry? = null
         @JvmField var lastRejectedGeometry: String = ""
+        private var cellWidthDelta = 0
+        private var cellHeightDelta = 0
+        private var lastFittedGeometry = ""
+        private val pageWidgetSignatures = HashMap<Int, String>()
         private var recoverySource: Any? = null
         private var recoveredGeometry: Any? = null
         private var recoveryWidth = 0
@@ -1076,8 +1100,7 @@ class DiyGridBridge {
                 viewport = WeakReference<ViewGroup?>(layout)
         }
 
-        fun geometryFitsViewport(): Boolean {
-            if (dimensions == null) return false
+        private fun activeViewport(): ViewGroup? {
             var current = viewport.get()
             if (
                 current == null ||
@@ -1095,7 +1118,12 @@ class DiyGridBridge {
                     break
                 }
             }
-            return current != null && dimensions!!.fits(current.getWidth(), current.getHeight())
+            return current
+        }
+
+        fun geometryFitsViewport(): Boolean {
+            val current = activeViewport() ?: return false
+            return geometry != null && dimensions?.fits(current.width, current.height) == true
         }
 
         fun reportGeometryMismatch() {
@@ -1138,86 +1166,81 @@ class DiyGridBridge {
             try {
                 val raw = call(owner, "getItems")
                 if (raw is Iterable<*>) bind(raw)
-                val nextGrid: Point? = call(owner, "getWorkspaceUIGrid") as Point?
+                val nextGrid = call(owner, "getWorkspaceUIGrid") as? Point
+                fun readDimensions(value: Any?): DiyGridGeometry? {
+                    if (value == null || nextGrid == null) return null
+                    val size = call(value, "getItemSizeBasedOnDefaultGrid") as? Point ?: return null
+                    val origin = call(value, "getPositionDiff") as? Point ?: return null
+                    return DiyGridGeometry(
+                        nextGrid.x, nextGrid.y, size.x, size.y, origin.x, origin.y,
+                        call(value, "isLand") as Boolean,
+                    )
+                }
+
+                val page = activeViewport()
                 var nextGeometry = call(owner, "getItemPositionData")
-                val page = viewport.get()
+                var nextDimensions = readDimensions(nextGeometry)
+                var fitted = page?.let { nextDimensions?.fitViewport(it.width, it.height) }
                 if (
                     enabled &&
+                        Build.VERSION.SDK_INT >= 37 &&
                         homeGeometryReadsReady &&
                         page != null &&
-                        page.isAttachedToWindow &&
-                        page.width > 0 &&
-                        page.height > 0 &&
+                        (fitted == null || fitted.adjusted) &&
                         context.get()?.resources?.configuration?.orientation ==
                             Configuration.ORIENTATION_PORTRAIT
                 ) {
-                    fun fits(value: Any?): Boolean {
-                        if (value == null || nextGrid == null) return false
-                        val candidateCell =
-                            call(value, "getItemSizeBasedOnDefaultGrid") as? Point ?: return false
-                        val candidateOffset =
-                            call(value, "getPositionDiff") as? Point ?: return false
-                        return DiyGridGeometry(
-                                nextGrid.x,
-                                nextGrid.y,
-                                candidateCell.x,
-                                candidateCell.y,
-                                candidateOffset.x,
-                                candidateOffset.y,
-                                call(value, "isLand") as Boolean,
-                            )
-                            .fits(page.width, page.height)
-                    }
-                    if (!fits(nextGeometry)) {
-                        try {
-                            val source = nextGeometry
-                            geometryReadOwner = owner
-                            // 余白とスタイルを含む標準データや表示領域が変われば無効にし、再試行の成功結果だけを保持する。
-                            val recovered =
-                                if (
-                                    source == recoverySource &&
-                                        recoveryWidth == page.width &&
-                                        recoveryHeight == page.height
-                                )
-                                    recoveredGeometry
-                                else call(owner, "getItemPositionData")
-                            if (fits(recovered)) {
-                                recoverySource = source
-                                recoveredGeometry = recovered
-                                recoveryWidth = page.width
-                                recoveryHeight = page.height
-                                nextGeometry = recovered
-                                if (!recoveryReported) {
-                                    recoveryReported = true
-                                    HookEntry.log(
-                                        "DIY_GRID_HOME_GEOMETRY_RECOVERED viewport=${page.width}x${page.height}",
-                                    )
-                                }
+                    // 標準データと表示領域が同じ場合だけ、成功した再取得結果を再利用する。
+                    val recovered =
+                        if (nextGeometry == recoverySource &&
+                            recoveryWidth == page.width && recoveryHeight == page.height
+                        ) recoveredGeometry
+                        else runCatching {
+                            try {
+                                geometryReadOwner = owner
+                                call(owner, "getItemPositionData")
+                            } finally {
+                                geometryReadOwner = null
                             }
-                        } finally {
-                            geometryReadOwner = null
+                        }.getOrNull()
+                    val recoveredDimensions = readDimensions(recovered)
+                    val recoveredFit = recoveredDimensions?.fitViewport(page.width, page.height)
+                    if (recoveredFit != null && (!recoveredFit.adjusted || fitted == null)) {
+                        recoverySource = nextGeometry
+                        recoveredGeometry = recovered
+                        recoveryWidth = page.width
+                        recoveryHeight = page.height
+                        nextGeometry = recovered
+                        nextDimensions = recoveredDimensions
+                        fitted = recoveredFit
+                        if (!recoveryReported) {
+                            recoveryReported = true
+                            HookEntry.log(
+                                "DIY_GRID_HOME_GEOMETRY_RECOVERED viewport=${page.width}x${page.height}",
+                            )
                         }
                     }
                 }
-                val nextCell: Point? =
-                    call(nextGeometry!!, "getItemSizeBasedOnDefaultGrid") as Point?
-                val nextOffset: Point? = call(nextGeometry!!, "getPositionDiff") as Point?
-                val nextDimensions =
-                    DiyGridGeometry(
-                        nextGrid!!.x,
-                        nextGrid!!.y,
-                        nextCell!!.x,
-                        nextCell!!.y,
-                        nextOffset!!.x,
-                        nextOffset!!.y,
-                        call(nextGeometry!!, "isLand") as Boolean,
-                    )
-                if (nextDimensions != dimensions) dirty = true
-                grid = Point(nextGrid!!)
-                cell = Point(nextCell!!)
-                offset = Point(nextOffset!!)
-                geometry = nextGeometry
-                dimensions = nextDimensions
+
+                val resolved = fitted?.geometry ?: nextDimensions
+                val widthDelta = fitted?.cellWidthDelta ?: 0
+                val heightDelta = fitted?.cellHeightDelta ?: 0
+                if (resolved != dimensions || widthDelta != cellWidthDelta || heightDelta != cellHeightDelta)
+                    dirty = true
+                grid = nextGrid?.let { Point(it) }
+                cell = resolved?.let { Point(it.cellWidth, it.cellHeight) }
+                offset = resolved?.let { Point(it.offsetX, it.offsetY) }
+                geometry = if (page != null && fitted == null) null else nextGeometry
+                dimensions = resolved
+                cellWidthDelta = widthDelta
+                cellHeightDelta = heightDelta
+                if (fitted?.adjusted == true && page != null) {
+                    val signature = "native=$nextDimensions fitted=$resolved viewport=${page.width}x${page.height}"
+                    if (lastFittedGeometry != signature) {
+                        lastFittedGeometry = signature
+                        HookEntry.log("DIY_GRID_VIEWPORT_FITTED $signature")
+                    }
+                } else lastFittedGeometry = ""
             } finally {
                 gathering = false
             }
@@ -1241,15 +1264,55 @@ class DiyGridBridge {
             val spanY = number(model, "getSpanY")
             val data = requireNotNull(geometry)
             val inner = padding.method(data).invoke(data, Point(spanX, spanY)) as Point
+            val adjustedInnerX = (inner.x - (spanX * cellWidthDelta) / 2).coerceAtLeast(0)
+            val adjustedInnerY = (inner.y - (spanY * cellHeightDelta) / 2).coerceAtLeast(0)
             return GridSnapPlan.Item(
                 number(model, "getId"),
                 number(model, "getPortX"),
                 number(model, "getPortY"),
                 spanX,
                 spanY,
-                offset!!.x + inner.x,
-                offset!!.y + inner.y,
+                offset!!.x + adjustedInnerX,
+                offset!!.y + adjustedInnerY,
             )
+        }
+
+        // ページ識別子を取得できない旧版では、ウィジェットを考慮する前の配置計算を使う。
+        private fun layoutPageId(layout: ViewGroup): Int? =
+            runCatching { number(layout, "getPageId") }.getOrNull()
+
+        private fun attachedPage(pageId: Int): ViewGroup? =
+            layouts.snapshotPairs().firstOrNull { (page, owner) ->
+                owner === this && page?.isAttachedToWindow == true && layoutPageId(page) == pageId
+            }?.first
+
+        fun updateWidgetSignature(layout: ViewGroup, guard: DiyWidgetPlacementGuard): Boolean {
+            val pageId = layoutPageId(layout) ?: return false
+            val signature = guard.pageLayoutSignature(layout)
+            if (pageWidgetSignatures[pageId] == signature) return false
+            pageWidgetSignatures[pageId] = signature
+            dirty = true
+            return true
+        }
+
+        private fun projectionFilter(pageId: Int): ((GridSnapPlan.Item, GridSnapPlan.Slot) -> Boolean)? {
+            val guard = widgetPlacementGuard?.takeIf { it.checksGridProjection() } ?: return null
+            val page = attachedPage(pageId) ?: run {
+                // 切り離し中に計画を作り直したページは、再表示時に必ず再検査する。
+                pageWidgetSignatures.remove(pageId)
+                return null
+            }
+            // 未配置の子も含め、同じページの候補探索中に識別子を何度も引き直さない。
+            val children = HashMap<Int, View?>()
+            return { item, slot ->
+                if (!children.containsKey(item.id)) {
+                    children[item.id] = childById.method(page).invoke(page, item.id) as? View
+                }
+                val child = children[item.id]
+                child == null || guard.permitsGridProjection(
+                    page, child, item.id, Point(item.x, item.y), Point(slot.x, slot.y),
+                )
+            }
         }
 
         @Throws(ReflectiveOperationException::class)
@@ -1269,9 +1332,7 @@ class DiyGridBridge {
             val placement = widgetPlacementGuard ?: return slot
             if (!placement.checksGridProjection()) return slot
             val pageId = number(model, "getPageId")
-            val page = knownLayout ?: layouts.snapshotPairs().firstOrNull { (page, owner) ->
-                owner === this && page?.isAttachedToWindow == true && number(page, "getPageId") == pageId
-            }?.first ?: return slot
+            val page = knownLayout ?: attachedPage(pageId) ?: return slot
             val child = knownChild ?: childById.method(page).invoke(page, current.id) as? View ?: return slot
             return slot.takeIf {
                 placement.permitsGridProjection(page, child, current.id, Point(current.x, current.y), Point(it.x, it.y))
@@ -1306,6 +1367,7 @@ class DiyGridBridge {
                         cell!!.y,
                         group.value,
                         pages.getOrDefault(group.key, Map.of<Int?, GridSnapPlan.Slot?>())!!,
+                        projectionFilter(checkNotNull(group.key)),
                     )
                 if (page == null) {
                     pages.remove(group.key)
@@ -1322,7 +1384,12 @@ class DiyGridBridge {
         }
 
         @Throws(ReflectiveOperationException::class)
-        fun snap(item: Any, page: Int, requested: Point): Point? {
+        fun snap(
+            item: Any,
+            page: Int,
+            requested: Point,
+            permitted: ((GridSnapPlan.Item, GridSnapPlan.Slot) -> Boolean)? = null,
+        ): Point? {
             if (geometry == null || JavaBoolean.TRUE == call(item, "getLand")) return null
             plan()
             val original = source(item)
@@ -1344,6 +1411,7 @@ class DiyGridBridge {
                     cell!!.y,
                     desired,
                     pages.getOrDefault(page, Map.of<Int?, GridSnapPlan.Slot?>())!!.values,
+                    permitted,
                 )
             return if (slot == null) null else Point(slot.x, slot.y)
         }

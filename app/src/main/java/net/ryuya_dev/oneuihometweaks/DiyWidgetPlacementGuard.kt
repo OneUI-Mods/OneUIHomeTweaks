@@ -17,7 +17,7 @@ import io.github.libxposed.api.XposedInterface
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 
-/** Prevents a new icon position from intersecting a widget on the destination DIY page. */
+/** 移動先の DIY ページでアイコンがウィジェットに重なるのを防ぐ。 */
 internal class DiyWidgetPlacementGuard {
     private class Edit(val page: ViewGroup, val icon: View) {
         var blocked = false
@@ -137,13 +137,13 @@ internal class DiyWidgetPlacementGuard {
                 }
             }
             check(ModernHook.deoptimize(sync) && ModernHook.deoptimize(translate))
-            // The Kotlin default-argument bridge can inline setup into the edit callbacks.
+            // Kotlin の既定引数用メソッドを経由して編集処理に setup がインライン化される場合がある。
             val setupDefault = params.compatibleDeclaredMethod(
                 "setup\$default", params, Point::class.java, float, int, Any::class.java,
             )
             check(ModernHook.deoptimize(setupDefault)) { "DIY position bridge deoptimization unavailable" }
             for (move in listOf(sync, translate)) {
-                // Run outside the optional grid-snap hook so its final setup call is covered too.
+                // グリッド吸着のフックを外側から囲み、最後の setup 呼び出しも検査する。
                 installed += ModernHook.aroundMethod(move, XposedInterface.PRIORITY_HIGHEST) { chain ->
                     val page = chain.thisObject as ViewGroup
                     if (!active(page)) return@aroundMethod chain.proceed()
@@ -242,12 +242,41 @@ internal class DiyWidgetPlacementGuard {
 
     fun checksGridProjection(): Boolean = enabled && geometry != null
 
-    fun permitsGridProjection(page: ViewGroup, view: View, id: Int, saved: Point, projected: Point): Boolean {
+    /** アイコン自身の再配置では変わらない、可視ウィジェットの範囲だけを記録する。 */
+    fun pageLayoutSignature(page: ViewGroup): String {
+        if (!enabled) return "off"
+        val shapes = geometry ?: return "pending"
+        if (!active(page) || page.width <= 0 || page.height <= 0) return "unmeasured"
+        return buildString {
+            append("on:")
+            val rect = Rect()
+            forEachWidgetBounds(page, shapes.widget, shapes.widgetDrop) { bounds ->
+                bounds.roundOut(rect)
+                append(rect.left).append(',').append(rect.top).append(',')
+                append(rect.right).append(',').append(rect.bottom).append(';')
+            }
+        }
+    }
+
+    fun permitsIconAt(page: ViewGroup, view: View, target: Point): Boolean =
+        permitsPosition(page, view, target)
+
+    fun permitsGridProjection(page: ViewGroup, view: View, id: Int, saved: Point, projected: Point): Boolean =
+        saved == projected || permitsPosition(page, view, projected, id, saved)
+
+    private fun permitsPosition(
+        page: ViewGroup,
+        view: View,
+        target: Point,
+        id: Int? = null,
+        saved: Point? = null,
+    ): Boolean {
         val shapes = geometry ?: return true
-        if (!active(page) || view.parent !== page || !isAppIcon(view, shapes.icon, shapes.folder) ||
-            saved == projected || view.width <= 0 || view.height <= 0) return true
+        if (!active(page) || page.width <= 0 || page.height <= 0 || view.parent !== page ||
+            view.width <= 0 || view.height <= 0 || !isAppIcon(view, shapes.icon, shapes.folder)) return true
         return runCatching {
-            if (reflow?.preservesPosition(page, id, saved.x, saved.y) == true) return false
+            if (id != null && saved != null && reflow?.preservesPosition(page, id, saved.x, saved.y) == true)
+                return false
             val lp = view.layoutParams
             val cellX = shapes.cellX.invoke(lp) as Int
             val cellY = shapes.cellY.invoke(lp) as Int
@@ -261,8 +290,8 @@ internal class DiyWidgetPlacementGuard {
                 }
                 return overlapsWidget(page, bounds, shapes.widget, shapes.widgetDrop)
             }
-            // Preserve the original projection of an icon already saved over a widget.
-            !intersects(projected) || intersects(saved)
+            // 表示の投影時だけ、保存時点で既に重なっていたアイコンの従来の扱いを保つ。
+            !intersects(target) || (saved != null && intersects(saved))
         }.getOrDefault(true)
     }
 
@@ -294,13 +323,24 @@ internal class DiyWidgetPlacementGuard {
 
     private fun overlapsWidget(page: ViewGroup, icon: RectF, widget: Class<*>, widgetDrop: Class<*>): Boolean {
         if (icon.isEmpty) return false
+        forEachWidgetBounds(page, widget, widgetDrop) { bounds ->
+            if (RectF.intersects(icon, bounds)) return true
+        }
+        return false
+    }
+
+    private inline fun forEachWidgetBounds(
+        page: ViewGroup,
+        widget: Class<*>,
+        widgetDrop: Class<*>,
+        visit: (RectF) -> Unit,
+    ) {
         for (index in 0 until page.childCount) {
             val child = page.getChildAt(index)
             if (child.visibility != View.VISIBLE || child.width <= 0 || child.height <= 0 ||
                 !isWidget(child, widget, widgetDrop)) continue
-            if (RectF.intersects(icon, boundsInPage(child))) return true
+            visit(boundsInPage(child))
         }
-        return false
     }
 
     private fun isWidget(view: View, widget: Class<*>, widgetDrop: Class<*>): Boolean =
@@ -308,7 +348,7 @@ internal class DiyWidgetPlacementGuard {
 
     private fun isAppIcon(view: View, icon: Class<*>, folder: Class<*>): Boolean {
         if (icon.isInstance(view)) return !folder.isInstance(view)
-        // Home's grid positions the outer IconContainer; the icon itself is its child.
+        // ホームは外側の IconContainer を配置し、アイコン本体はその子になる。
         val container = view as? ViewGroup ?: return false
         return (0 until container.childCount).any { index ->
             val child = container.getChildAt(index)
