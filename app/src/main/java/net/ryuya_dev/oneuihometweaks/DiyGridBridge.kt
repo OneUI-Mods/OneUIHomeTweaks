@@ -485,122 +485,114 @@ class DiyGridBridge {
                         for (edit in arrayOf<Method?>(sync, translate)) {
                             val isSync: Boolean = edit === sync
                             hooks.add(
-                                ModernHook.hookMethod(
-                                    edit!!,
-                                    object : ModernHook.Callback() {
-                                        override fun beforeHookedMethod(p: ModernHook.Param) {
-                                            if (
-                                                !ready ||
-                                                    !enabled ||
-                                                    failed ||
-                                                    editing ||
-                                                    !DiyGridBridge.onMain()
-                                            )
-                                                return
-                                            try {
-                                                val owner = p.thisObject as ViewGroup
-                                                register(owner)
-                                                val state = layouts.get(owner)
-                                                if (state == null || !state.valid()) return
-                                                val control: Any? = p.args[0]
-                                                val ref =
-                                                    state.models.get(number(control!!, "getId"))
-                                                val item: Any? =
-                                                    if (ref == null) null else ref.get()
-                                                if (item == null || !eligible(item)) return
-                                                val target = call(control, "getTargetView") as? View ?: return
-                                                if (target.parent !== owner) return
-                                                val lp = target.layoutParams
-                                                val rest =
-                                                    moveRemainders.getOrDefault(control, PointF())
-                                                val requested: PointF?
-                                                if (isSync) {
-                                                    // 標準の getTargetPosition は整数に切り捨てるため、浮動小数点の入力から移動量を求めて微小な動きを残す。
-                                                    val diff: PointF? =
-                                                        targetDiff.get(control) as PointF?
-                                                    val handle: View? =
-                                                        call(control!!, "getControlView") as View?
-                                                    requested =
-                                                        PointF(
-                                                            handle!!.getTranslationX() - diff!!.x,
-                                                            handle!!.getTranslationY() - diff!!.y,
-                                                        )
-                                                } else
-                                                    requested =
-                                                        PointF(
-                                                            number(lp, "getCellX") +
-                                                                p.args[1] as Float,
-                                                            number(lp, "getCellY") +
-                                                                p.args[2] as Float,
-                                                        )
-                                                val intended =
+                                ModernHook.aroundMethod(edit!!) { chain ->
+                                    if (!ready || !enabled || failed || editing || !DiyGridBridge.onMain())
+                                        return@aroundMethod chain.proceed()
+                                    run snap@{
+                                        try {
+                                            val owner = chain.thisObject as ViewGroup
+                                            register(owner)
+                                            val state = layouts.get(owner)
+                                            if (state == null || !state.valid()) return@snap
+                                            val control: Any? = chain.getArg(0)
+                                            val ref =
+                                                state.models.get(number(control!!, "getId"))
+                                            val item: Any? =
+                                                if (ref == null) null else ref.get()
+                                            if (item == null || !eligible(item)) return@snap
+                                            val target = call(control, "getTargetView") as? View ?: return@snap
+                                            if (target.parent !== owner) return@snap
+                                            val lp = target.layoutParams
+                                            val rest =
+                                                moveRemainders.getOrDefault(control, PointF())
+                                            val requested: PointF?
+                                            if (isSync) {
+                                                // 標準の getTargetPosition は整数に切り捨てるため、浮動小数点の入力から移動量を求めて微小な動きを残す。
+                                                val diff: PointF? =
+                                                    targetDiff.get(control) as PointF?
+                                                val handle: View? =
+                                                    call(control!!, "getControlView") as View?
+                                                requested =
                                                     PointF(
-                                                        requested.x + rest!!.x,
-                                                        requested.y + rest!!.y,
+                                                        handle!!.getTranslationX() - diff!!.x,
+                                                        handle!!.getTranslationY() - diff!!.y,
                                                     )
-                                                val raw =
-                                                    Point(
-                                                        Math.round(intended.x),
-                                                        Math.round(intended.y),
+                                            } else
+                                                requested =
+                                                    PointF(
+                                                        number(lp, "getCellX") +
+                                                            chain.getArg(1) as Float,
+                                                        number(lp, "getCellY") +
+                                                            chain.getArg(2) as Float,
                                                     )
-                                                val snapped = state.snap(
-                                                    item, number(item, "getPageId"), raw,
-                                                    widgetPlacementGuard?.takeIf { it.checksGridProjection() }?.let { guard ->
-                                                        { _, slot -> guard.permitsIconAt(owner, target, Point(slot.x, slot.y)) }
-                                                    },
+                                            val intended =
+                                                PointF(
+                                                    requested.x + rest!!.x,
+                                                    requested.y + rest!!.y,
                                                 )
-                                                if (snapped == null) return
-                                                if (editLogCount++ < 4)
-                                                    HookEntry.log(
-                                                        ("DIY_GRID_EDIT " +
-                                                            (if (isSync) "sync" else "translate") +
-                                                            " type=" +
-                                                            item.javaClass.getSimpleName() +
-                                                            " requested=" +
-                                                            requested +
-                                                            " remainder=" +
-                                                            rest +
-                                                            " snapped=" +
-                                                            snapped),
-                                                    )
-                                                editing = true
-                                                try {
+                                            val raw =
+                                                Point(
+                                                    Math.round(intended.x),
+                                                    Math.round(intended.y),
+                                                )
+                                            val snapped = state.snap(
+                                                item, number(item, "getPageId"), raw,
+                                                widgetPlacementGuard?.takeIf { it.checksGridProjection() }?.let { guard ->
+                                                    { _, slot -> guard.permitsIconAt(owner, target, Point(slot.x, slot.y)) }
+                                                },
+                                            )
+                                            if (snapped == null) return@snap
+                                            if (editLogCount++ < 4)
+                                                HookEntry.log(
+                                                    ("DIY_GRID_EDIT " +
+                                                        (if (isSync) "sync" else "translate") +
+                                                        " type=" +
+                                                        item.javaClass.getSimpleName() +
+                                                        " requested=" +
+                                                        requested +
+                                                        " remainder=" +
+                                                        rest +
+                                                        " snapped=" +
+                                                        snapped),
+                                                )
+                                            editing = true
+                                            try {
+                                                call(
+                                                    lp,
+                                                    "setup",
+                                                    arrayOf<Class<*>?>(
+                                                        Point::class.java,
+                                                        Float::class.javaPrimitiveType,
+                                                    ),
+                                                    snapped,
+                                                    call(lp, "getScale"),
+                                                )
+                                                target.requestLayout()
+                                                // 編集枠はアイコンに合わせ、セル未満の移動量を次のイベントに引き継ぐ。
+                                                if (isSync || JavaBoolean.TRUE == chain.getArg(3))
                                                     call(
-                                                        lp,
-                                                        "setup",
-                                                        arrayOf<Class<*>?>(
-                                                            Point::class.java,
-                                                            Float::class.javaPrimitiveType,
-                                                        ),
-                                                        snapped,
-                                                        call(lp, "getScale"),
-                                                    )
-                                                    target.requestLayout()
-                                                    // 編集枠はアイコンに合わせ、セル未満の移動量を次のイベントに引き継ぐ。
-                                                    if (isSync || JavaBoolean.TRUE == p.args[3])
-                                                        call(
-                                                            owner,
-                                                            "fitTargetView",
-                                                            arrayOf<Class<*>?>(sticker),
-                                                            control,
-                                                        )
-                                                    moveRemainders.put(
+                                                        owner,
+                                                        "fitTargetView",
+                                                        arrayOf<Class<*>?>(sticker),
                                                         control,
-                                                        PointF(
-                                                            intended.x - snapped.x,
-                                                            intended.y - snapped.y,
-                                                        ),
                                                     )
-                                                    p.setResult(null)
-                                                } finally {
-                                                    editing = false
-                                                }
-                                            } catch (error: Throwable) {
-                                                disable(error)
+                                                moveRemainders.put(
+                                                    control,
+                                                    PointF(
+                                                        intended.x - snapped.x,
+                                                        intended.y - snapped.y,
+                                                    ),
+                                                )
+                                                return@aroundMethod null
+                                            } finally {
+                                                editing = false
                                             }
+                                        } catch (error: Throwable) {
+                                            disable(error)
                                         }
-                                    },
-                                ),
+                                    }
+                                    chain.proceed()
+                                },
                             )
                         }
                         hooks.add(
@@ -645,7 +637,7 @@ class DiyGridBridge {
                             ),
                         )
                         hooks.add(
-                            ModernHook.hookMethod(
+                            ModernHook.aroundMethod(
                                 layout.compatibleDeclaredMethod(
                                     "createLayoutParams",
                                     View::class.java,
@@ -656,105 +648,66 @@ class DiyGridBridge {
                                     Float::class.javaPrimitiveType,
                                     Boolean::class.javaPrimitiveType,
                                 ),
-                                object : ModernHook.Callback() {
-                                    override fun afterHookedMethod(p: ModernHook.Param) {
-                                        if (
-                                            !ready ||
-                                                !enabled ||
-                                                failed ||
-                                                !DiyGridBridge.onMain() ||
-                                                p.hasThrowable()
+                            ) { chain ->
+                                val result = chain.proceed()
+                                if (!ready || !enabled || failed || !DiyGridBridge.onMain())
+                                    return@aroundMethod result
+                                try {
+                                    register(chain.thisObject as ViewGroup)
+                                    val state = layouts.get(chain.thisObject)
+                                    val view: View? = chain.getArg(0) as View?
+                                    if (
+                                        state == null ||
+                                            !searchable.isInstance(view) ||
+                                            !state.valid()
+                                    )
+                                        return@aroundMethod result
+                                    val ref =
+                                        state.models.get(viewItemId.invoke(view) as Int?)
+                                    val item: Any? = if (ref == null) null else ref.get()
+                                    val slot: GridSnapPlan.Slot? =
+                                        if (item == null) null else state.position(item)
+                                    if (slot != null)
+                                        call(
+                                            result!!,
+                                            "setup",
+                                            arrayOf<Class<*>?>(
+                                                Point::class.java,
+                                                Float::class.javaPrimitiveType,
+                                            ),
+                                            Point(slot.x, slot.y),
+                                            chain.getArg(5),
                                         )
-                                            return
-                                        try {
-                                            register(p.thisObject as ViewGroup)
-                                            val state = layouts.get(p.thisObject)
-                                            val view: View? = p.args[0] as View?
-                                            if (
-                                                state == null ||
-                                                    !searchable.isInstance(view) ||
-                                                    !state.valid()
-                                            )
-                                                return
-                                            val ref =
-                                                state.models.get(viewItemId.invoke(view) as Int?)
-                                            val item: Any? = if (ref == null) null else ref.get()
-                                            val slot: GridSnapPlan.Slot? =
-                                                if (item == null) null else state.position(item)
-                                            if (slot != null)
-                                                call(
-                                                    p.getResult()!!,
-                                                    "setup",
-                                                    arrayOf<Class<*>?>(
-                                                        Point::class.java,
-                                                        Float::class.javaPrimitiveType,
-                                                    ),
-                                                    Point(slot.x, slot.y),
-                                                    p.args[5],
-                                                )
-                                        } catch (error: Throwable) {
-                                            disable(error)
-                                        }
-                                    }
-                                },
-                            ),
+                                } catch (error: Throwable) {
+                                    disable(error)
+                                }
+                                result
+                            },
                         )
-                        // 座標フックより先に監視を開始する。準備が完了するまで各取得処理は標準値を返す。
+                        // 無効時もレイアウトを記録し、後から有効にした際の投影に使う。
                         hooks.add(
-                            ModernHook.hookMethod(
-                                create,
-                                object : ModernHook.Callback() {
-                                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                                        if (!ready || failed || !DiyGridBridge.onMain()) return
-                                        try {
-                                            register(p.thisObject as ViewGroup)
-                                            enterProjection(p)
-                                        } catch (error: Throwable) {
-                                            disable(error)
-                                        }
+                            ModernHook.aroundMethod(create) { chain ->
+                                if (ready && !failed && DiyGridBridge.onMain()) {
+                                    try {
+                                        register(chain.thisObject as ViewGroup)
+                                    } catch (error: Throwable) {
+                                        disable(error)
                                     }
-
-                                    override fun afterHookedMethod(p: ModernHook.Param) {
-                                        leaveProjection(p)
-                                    }
-                                },
-                            ),
+                                }
+                                project(chain)
+                            },
                         )
-                        // 座標の補正は検証済みの表示処理に限定し、保存、移行、向きの補正、直列化では元の座標を保つ。
+                        // 表示処理に限定し、保存、移行、向きの補正、直列化では元の座標を保つ。
                         hooks.add(
-                            ModernHook.hookMethod(
-                                layout.compatibleDeclaredMethod(
-                                    "updateViewWithoutReattach",
-                                    View::class.java,
-                                    model,
-                                ),
-                                object : ModernHook.Callback() {
-                                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                                        enterProjection(p)
-                                    }
-
-                                    override fun afterHookedMethod(p: ModernHook.Param) {
-                                        leaveProjection(p)
-                                    }
-                                },
+                            ModernHook.aroundMethod(
+                                layout.compatibleDeclaredMethod("updateViewWithoutReattach", View::class.java, model),
+                                ::project,
                             ),
                         )
                         hooks.add(
-                            ModernHook.hookMethod(
-                                vm.compatibleDeclaredMethod(
-                                    "includePoint",
-                                    model,
-                                    Point::class.java,
-                                ),
-                                object : ModernHook.Callback() {
-                                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                                        enterProjection(p)
-                                    }
-
-                                    override fun afterHookedMethod(p: ModernHook.Param) {
-                                        leaveProjection(p)
-                                    }
-                                },
+                            ModernHook.aroundMethod(
+                                vm.compatibleDeclaredMethod("includePoint", model, Point::class.java),
+                                ::project,
                             ),
                         )
                         hooks.add(
@@ -793,40 +746,26 @@ class DiyGridBridge {
                             if (getter.getReturnType() != Int::class.javaPrimitiveType)
                                 throw UnsupportedOperationException("DIY coordinates changed")
                             hooks.add(
-                                ModernHook.hookMethod(
-                                    getter,
-                                    object : ModernHook.Callback() {
-                                        override fun afterHookedMethod(p: ModernHook.Param) {
-                                            val item = p.thisObject ?: return
-                                            if (
-                                                !ready ||
-                                                    !enabled ||
-                                                    failed ||
-                                                    p.hasThrowable() ||
-                                                    !DiyGridBridge.onMain() ||
-                                                    projectionDepth == 0 ||
-                                                    !eligible(item)
-                                            )
-                                                return
-                                            try {
-                                                for (state in states.snapshotValues()) {
-                                                    if (state == null) continue
-                                                    val current = state.models[number(item, "getId")]?.get()
-                                                    if (current !== item || !state.valid()) continue
-                                                    val slot = state.position(item)
-                                                    if (slot != null)
-                                                        p.setResult(
-                                                            if (coordinate == "getX") slot.x
-                                                            else slot.y,
-                                                        )
-                                                    return
-                                                }
-                                            } catch (error: Throwable) {
-                                                disable(error)
-                                            }
+                                ModernHook.aroundMethod(getter) { chain ->
+                                    val result = chain.proceed()
+                                    if (!ready || !enabled || failed || projectionDepth == 0 || !DiyGridBridge.onMain())
+                                        return@aroundMethod result
+                                    val item = chain.thisObject ?: return@aroundMethod result
+                                    if (!eligible(item)) return@aroundMethod result
+                                    try {
+                                        // 投影中はメインスレッドから読み取るだけで、状態の追加や削除は行わない。
+                                        for (state in states.values) {
+                                            if (state == null) continue
+                                            val current = state.models[number(item, "getId")]?.get()
+                                            if (current !== item || !state.valid()) continue
+                                            val slot = state.position(item) ?: break
+                                            return@aroundMethod if (coordinate == "getX") slot.x else slot.y
                                         }
-                                    },
-                                ),
+                                    } catch (error: Throwable) {
+                                        disable(error)
+                                    }
+                                    result
+                                },
                             )
                         }
                         main.post(
@@ -848,14 +787,19 @@ class DiyGridBridge {
             .start()
     }
 
-    private fun enterProjection(p: ModernHook.Param) {
-        if (!enabled || !ready || failed || !DiyGridBridge.onMain()) return
+    private fun enterProjection(): Boolean {
+        if (!enabled || !ready || failed || !DiyGridBridge.onMain()) return false
         projectionDepth++
-        p.setObjectExtra("diy-grid-ui", true)
+        return true
     }
 
-    private fun leaveProjection(p: ModernHook.Param) {
-        if (JavaBoolean.TRUE == p.getObjectExtra("diy-grid-ui")) projectionDepth--
+    private fun project(chain: io.github.libxposed.api.XposedInterface.Chain): Any? {
+        val entered = enterProjection()
+        return try {
+            chain.proceed()
+        } finally {
+            if (entered) projectionDepth--
+        }
     }
 
     private fun eligible(model: Any): Boolean {

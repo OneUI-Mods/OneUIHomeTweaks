@@ -447,7 +447,8 @@ class HookEntry : XposedModule() {
         var unlockReady = false
         var pagesReady = false
         var liveReady = false
-        var remaining = 3
+        val canUseLive = !HomeUnlockMotion.usesLauncherOnly()
+        var remaining = 2
         var watching = false
         fun read() {
             var unlock = false
@@ -461,9 +462,13 @@ class HookEntry : XposedModule() {
                         val homeEnabled = enabled("home_enabled")
                         unlock = HomeUnlockMotion.shouldEnable(unlockReady, homeEnabled, enabled(HomeUnlockMotion.KEY))
                         pageOffsets = pagesReady && homeEnabled && enabled("pages")
-                        live = liveReady && homeEnabled && enabled("recents_live_tile")
-                        if (live) {
-                            focusMode = settings.getInt(settings.getColumnIndexOrThrow("recents_focus_mode"))
+                        if (canUseLive && homeEnabled) {
+                            val liveColumn = settings.getColumnIndex("recents_live_tile")
+                            live = liveColumn >= 0 && settings.getInt(liveColumn) != 0
+                            if (live) {
+                                val focusColumn = settings.getColumnIndex("recents_focus_mode")
+                                if (focusColumn >= 0) focusMode = settings.getInt(focusColumn)
+                            }
                         }
                     }
                 }
@@ -479,7 +484,7 @@ class HookEntry : XposedModule() {
                 if (launcherRetired) return@post
                 unlockMotion.configure(unlock)
                 pages.setEnabled(pageOffsets)
-                if (liveReady) {
+                if (canUseLive) {
                     liveRecents.setFocusMode(focusMode)
                     liveRecents.setEnabled(live)
                 }
@@ -489,18 +494,24 @@ class HookEntry : XposedModule() {
             "Home unlock animation".takeIf { unlockReady },
             "live wallpaper pages".takeIf { pagesReady },
             "live Recents".takeIf { liveReady },
+            "live Recents (${liveRecents.diagnostic()})".takeIf { canUseLive && !liveReady },
             "DexKit pending".takeIf { remaining > 0 },
         ).joinToString()
+
+        fun updateLimitedLiveStatus() {
+            if (!watching || launcherRetired || remaining != 0) return
+            val features = detail()
+            if (!unlockReady && !pagesReady && !liveReady &&
+                (!canUseLive || liveRecents.diagnostic() == "unavailable")
+            ) HostStatus.report(app, "UNSUPPORTED", "No verified Home feature contract")
+            else HostStatus.reportFeature(app, null, "LIMITED", features, BuildConfig.VERSION_CODE)
+        }
 
         fun completed() {
             remaining--
             if (!watching) return
             configWorker.handler.post(::read)
-            if (remaining == 0) {
-                val features = detail()
-                if (features.isEmpty()) HostStatus.report(app, "UNSUPPORTED", "No verified Home feature contract")
-                else HostStatus.reportFeature(app, null, "LIMITED", features, BuildConfig.VERSION_CODE)
-            }
+            updateLimitedLiveStatus()
         }
         DiscoveryRetryRunner.feature("HOME_UNLOCK", onComplete = { unlockReady = it; completed() }) {
             unlockMotion.install(loader, app.applicationInfo.sourceDir, legacyUnlockProof)
@@ -510,12 +521,12 @@ class HookEntry : XposedModule() {
             pages.installForApk(app.applicationInfo.sourceDir, loader)
             true
         }
-        if (HomeUnlockMotion.usesLauncherOnly()) completed()
-        else liveRecents.installWhenReady(app, loader) {
-            liveReady = it
-            completed()
+        if (canUseLive) liveRecents.prepare(app, loader) { ready ->
+            liveReady = ready
+            updateLimitedLiveStatus()
         }
-        if (remaining == 0 && !unlockReady && !pagesReady && !liveReady) {
+        // ライブタイルだけが候補の場合も、後からの有効化を受け取れるようにする。
+        if (remaining == 0 && !unlockReady && !pagesReady && !canUseLive) {
             stopLimitedLifecycle(app)
             return null
         }
@@ -969,124 +980,81 @@ class HookEntry : XposedModule() {
             ) {
                 LauncherOpeningReplayProbe.install(app, p.classLoader)
             }
-            val reads: ModernHook.Callback =
-                object : ModernHook.Callback() {
-                    override fun afterHookedMethod(param: ModernHook.Param) {
-                        try {
-                            if (failed || param.hasThrowable()) return
-                            val key: String? = param.args[1] as String?
-                            if (HookEntry.FONT != key) return
-                            if (param.args.size == 3 && param.args[2] as Int != 0) return
-                            // 難読化の変更後も実際の呼び出し元を検証し直す。
-                            if (!isSamsungDataSourceRead()) return
-                            val s: HomeColorSnapshot? = snapshot
-                            val value: Int? =
-                                if (HookEntry.FONT == key) s!!.font
-                                else if (HookEntry.STATUS == key) s!!.status else null
-                            if (value == null) return
-                            val replacement = value.toString()
-                            if (replacement == param.getResult()) return
-                            val evidence: String =
-                                param.getResult().toString() + " -> " + replacement
-                            synchronized(lastRead) {
-                                if (evidence != lastRead.put(key, evidence))
-                                    HookEntry.log("READ " + key + " " + evidence)
-                            }
-                            param.setResult(replacement)
-                        } catch (t: Throwable) {
-                            fail("read callback", t)
+            fun hookRead(forUser: Boolean) {
+                val method = if (forUser) System::class.java.getDeclaredMethod(
+                    "getStringForUser", ContentResolver::class.java, String::class.java, Int::class.javaPrimitiveType,
+                ) else System::class.java.getDeclaredMethod("getString", ContentResolver::class.java, String::class.java)
+                method.isAccessible = true
+                hooks.add(ModernHook.aroundMethod(method) { chain ->
+                    val result = chain.proceed()
+                    if (failed || chain.getArg(1) != FONT || (forUser && chain.getArg(2) != 0))
+                        return@aroundMethod result
+                    val value = snapshot.font ?: return@aroundMethod result
+                    try {
+                        // 難読化の変更後も実際の呼び出し元を検証し直す。
+                        if (!isSamsungDataSourceRead()) return@aroundMethod result
+                        val replacement = value.toString()
+                        if (replacement == result) return@aroundMethod result
+                        val evidence = "$result -> $replacement"
+                        synchronized(lastRead) {
+                            if (evidence != lastRead.put(FONT, evidence)) HookEntry.log("READ $FONT $evidence")
                         }
+                        replacement
+                    } catch (t: Throwable) {
+                        fail("read callback", t)
+                        result
                     }
-                }
-            hooks.add(
-                ModernHook.findAndHookMethod(
-                    System::class.java,
-                    "getString",
-                    ContentResolver::class.java,
-                    String::class.java,
-                    reads,
+                })
+            }
+            hookRead(false)
+            hookRead(true)
+
+            fun hookRegistration(forUser: Boolean) {
+                val resolver = ContentResolver::class.java
+                val method = if (forUser) resolver.getDeclaredMethod(
+                    "registerContentObserver", Uri::class.java, Boolean::class.javaPrimitiveType,
+                    ContentObserver::class.java, Int::class.javaPrimitiveType,
+                ) else resolver.getDeclaredMethod(
+                    "registerContentObserver", Uri::class.java, Boolean::class.javaPrimitiveType,
+                    ContentObserver::class.java,
                 )
-            )
-            hooks.add(
-                ModernHook.findAndHookMethod(
-                    System::class.java,
-                    "getStringForUser",
-                    ContentResolver::class.java,
-                    String::class.java,
-                    Int::class.javaPrimitiveType,
-                    reads,
-                )
-            )
-            val registrations: ModernHook.Callback =
-                object : ModernHook.Callback() {
-                    override fun afterHookedMethod(param: ModernHook.Param) {
-                        try {
-                            if (failed || param.hasThrowable()) return
-                            val uri: Uri? = param.args[0] as Uri?
-                            val key: String? =
-                                if (System.getUriFor(HookEntry.FONT) == uri) HookEntry.FONT
-                                else null
-                            if (key == null) return
-                            if (
-                                param.args.size == 4 &&
-                                    param.args[3] as Int != 0 &&
-                                    param.args[3] as Int != -2
-                            )
-                                return
-                            val observer: ContentObserver? = param.args[2] as ContentObserver?
-                            synchronized(observers) {
-                                observers.removeIf { o: HookEntry.Observed? ->
-                                    o!!.ref.get() == null
-                                }
-                                for (o in observers) if (
-                                    o!!.ref.get() === observer && o!!.key == key
-                                )
-                                    return
-                                observers.add(HookEntry.Observed(key, observer))
-                            }
-                            HookEntry.log("OBSERVE " + key)
-                        } catch (t: Throwable) {
-                            fail("observer callback", t)
+                method.isAccessible = true
+                hooks.add(ModernHook.aroundMethod(method) { chain ->
+                    val result = chain.proceed()
+                    if (failed) return@aroundMethod result
+                    try {
+                        if (chain.getArg(0) != FONT_URI) return@aroundMethod result
+                        if (forUser) {
+                            val user = chain.getArg(3) as Int
+                            if (user != 0 && user != -2) return@aroundMethod result
                         }
+                        val observer = chain.getArg(2) as ContentObserver?
+                        synchronized(observers) {
+                            observers.removeIf { it!!.ref.get() == null }
+                            if (observers.any { it!!.ref.get() === observer && it.key == FONT })
+                                return@aroundMethod result
+                            observers.add(Observed(FONT, observer))
+                        }
+                        HookEntry.log("OBSERVE $FONT")
+                    } catch (t: Throwable) {
+                        fail("observer callback", t)
                     }
+                    result
+                })
+            }
+            hookRegistration(false)
+            hookRegistration(true)
+            hooks.add(
+                ModernHook.aroundMethod(
+                    ContentResolver::class.java.getDeclaredMethod("unregisterContentObserver", ContentObserver::class.java),
+                ) { chain ->
+                    val result = chain.proceed()
+                    val observer = chain.getArg(0)
+                    synchronized(observers) {
+                        observers.removeIf { it!!.ref.get() == null || it.ref.get() === observer }
+                    }
+                    result
                 }
-            hooks.add(
-                ModernHook.findAndHookMethod(
-                    ContentResolver::class.java,
-                    "registerContentObserver",
-                    Uri::class.java,
-                    Boolean::class.javaPrimitiveType,
-                    ContentObserver::class.java,
-                    registrations,
-                )
-            )
-            hooks.add(
-                ModernHook.findAndHookMethod(
-                    ContentResolver::class.java,
-                    "registerContentObserver",
-                    Uri::class.java,
-                    Boolean::class.javaPrimitiveType,
-                    ContentObserver::class.java,
-                    Int::class.javaPrimitiveType,
-                    registrations,
-                )
-            )
-            hooks.add(
-                ModernHook.findAndHookMethod(
-                    ContentResolver::class.java,
-                    "unregisterContentObserver",
-                    ContentObserver::class.java,
-                    object : ModernHook.Callback() {
-                        override fun afterHookedMethod(param: ModernHook.Param) {
-                            if (param.hasThrowable()) return
-                            synchronized(observers) {
-                                observers.removeIf { o: HookEntry.Observed? ->
-                                    o!!.ref.get() == null || o!!.ref.get() === param.args[0]
-                                }
-                            }
-                        }
-                    },
-                )
             )
             if (!earlyPages) {
                 DiscoveryRetryRunner.feature("PAGE", onComplete = { requestRefresh() }) {
@@ -1176,7 +1144,7 @@ class HookEntry : XposedModule() {
             requestRefresh()
         }
         liveRecents.setStateListener(Runnable { requestLauncherStatus() })
-        liveRecents.installWhenReady(app, launcherLoader) { requestRefresh() }
+        liveRecents.prepare(app, launcherLoader) { requestRefresh() }
         try {
             folders.install(launcherLoader)
         } catch (t: Throwable) {
@@ -1505,7 +1473,7 @@ class HookEntry : XposedModule() {
                         ) {
                             val observer = o!!.ref.get()
                             if (observer != null) {
-                                observer.dispatchChange(false, System.getUriFor(o!!.key))
+                                observer.dispatchChange(false, if (o.key == FONT) FONT_URI else System.getUriFor(o.key))
                                 count++
                             }
                         }
@@ -1572,6 +1540,7 @@ class HookEntry : XposedModule() {
     companion object {
         const val LAUNCHER: String = "com.sec.android.app.launcher"
         private const val FONT: String = "need_dark_font"
+        private val FONT_URI by lazy { System.getUriFor(FONT) }
         private const val STATUS: String = "need_dark_statusbar"
 
         @JvmStatic

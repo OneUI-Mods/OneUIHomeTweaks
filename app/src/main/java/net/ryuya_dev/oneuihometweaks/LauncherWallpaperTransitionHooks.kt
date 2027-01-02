@@ -8,10 +8,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.os.Build
-import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
-import android.os.Process
 import android.os.Trace
 import android.view.Choreographer
 import android.view.Display
@@ -25,6 +22,7 @@ import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.WeakHashMap
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * One UI Home の `WallpaperAnimator` を最適化し、横向きアプリを閉じた際の壁紙崩れと
@@ -40,6 +38,12 @@ import java.util.WeakHashMap
  * 4. クローズ終了時・破棄時に単位行列へ確実にリセットし、非同期破棄による新規サーフェス誤消去レースを防ぐ。
  */
 internal object LauncherWallpaperTransitionHooks {
+    private class LeashState {
+        var targetBounds: WallpaperBounds? = null
+        @Volatile var lastScale = 1.0f
+        var loggedScale = false
+    }
+
     private const val WALLPAPER_ANIMATOR = "com.honeyspace.transition.anim.WallpaperAnimator"
     private const val WALLPAPER_ANIMATOR_RUNNER =
         "com.honeyspace.transition.anim.WallpaperAnimator\$startWallpaperAnimationIfNeeded\$1"
@@ -122,19 +126,11 @@ internal object LauncherWallpaperTransitionHooks {
         val vsyncBridge = resolveVsyncBridge()
         val destroyContract = resolveDestroyContract(animatorClass, loader)
         val frames = StockFrameTransactions()
-        val destroyThread = if (destroyContract != null) {
-            HandlerThread("OneUIWallpaperCleanup", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
-        } else {
-            null
-        }
-        val destroyHandler = destroyThread?.let { Handler(it.looper) }
         val mainLooper = Looper.getMainLooper()
         val mainScratchPoint = Point()
         val installed = mutableListOf<ModernHook.Handle>()
         val targetBoundsLock = Any()
-        val targetBoundsByLeash = WeakHashMap<SurfaceControl, WallpaperBounds>()
-        val lastScaleByLeash = WeakHashMap<SurfaceControl, Float>()
-        val loggedScaleLeashes = WeakHashMap<SurfaceControl, Boolean>()
+        val leashStates = WeakHashMap<SurfaceControl, LeashState>()
         val hookedRunnerClasses = HashSet<Class<*>>()
         val targetAccess = resolveRemoteTargetAccess(loader)
 
@@ -191,7 +187,7 @@ internal object LauncherWallpaperTransitionHooks {
                         }
                         if (leash != null && leash.isValid && resolvedBounds != null) {
                             synchronized(targetBoundsLock) {
-                                targetBoundsByLeash[leash] = resolvedBounds
+                                leashStates.getOrPut(leash) { LeashState() }.targetBounds = resolvedBounds
                             }
                             HomeFolderBridgeBlur.onWallpaperLeashStarted(
                                 leash = leash,
@@ -237,6 +233,9 @@ internal object LauncherWallpaperTransitionHooks {
             }
         }
 
+        val destroyWorker = destroyContract?.let {
+            BackgroundExecutors.serial("OneUIWallpaperCleanup", daemon = true)
+        }
         try {
             // WindowManagerService から届く RemoteAnimationTarget の真の座標系（screenSpaceBounds）を捕捉する。
             runCatching {
@@ -274,15 +273,23 @@ internal object LauncherWallpaperTransitionHooks {
             // 毎フレームの壁紙スケール適用を同期化・ゼロアロケーション化し、回転後のピボットを補正する。
             installed += ModernHook.aroundMethod(setWallpaperScale) { chain ->
                 val owner = chain.thisObject ?: return@aroundMethod chain.proceed()
-                val scale = chain.args[1] as? Float ?: return@aroundMethod chain.proceed()
-                val stockBounds = chain.args[2] as? Rect ?: return@aroundMethod chain.proceed()
+                val scale = chain.getArg(1) as? Float ?: return@aroundMethod chain.proceed()
+                val stockBounds = chain.getArg(2) as? Rect ?: return@aroundMethod chain.proceed()
                 val surface = surfaceField.get(owner) as? SurfaceControl ?: return@aroundMethod null
                 if (!surface.isValid) return@aroundMethod null
 
                 val onMain = Looper.myLooper() === mainLooper
                 val sizeScratch = if (onMain) mainScratchPoint else Point()
                 val rotation = readCurrentDisplayMetrics(sizeScratch)
-                val targetBounds = synchronized(targetBoundsLock) { targetBoundsByLeash[surface] }
+                val targetBounds: WallpaperBounds?
+                val firstForLeash: Boolean
+                val state = synchronized(targetBoundsLock) {
+                    val current = leashStates.getOrPut(surface) { LeashState() }
+                    targetBounds = current.targetBounds
+                    firstForLeash = !current.loggedScale
+                    current.loggedScale = true
+                    current
+                }
                 // onAnimationStart 時点で捕捉したリーシュ座標系（横向きなら 3120x1440）を
                 // そのリーシュが破棄されるまで一貫して使用し、回転中・回転後の左端黒帯を 0px に保つ。
                 val activeBounds = WallpaperTransitionGeometry.resolveTargetLeashBounds(
@@ -297,9 +304,6 @@ internal object LauncherWallpaperTransitionHooks {
                     displayWidth = if (rotation != null) sizeScratch.x else 0,
                     displayHeight = if (rotation != null) sizeScratch.y else 0,
                 )
-                val firstForLeash = synchronized(targetBoundsLock) {
-                    loggedScaleLeashes.put(surface, true) == null
-                }
                 if (firstForLeash) {
                     HookEntry.log(
                         "LAUNCHER_WALLPAPER_SCALE_BOUNDS target=$targetBounds stock=$stockBounds " +
@@ -316,9 +320,7 @@ internal object LauncherWallpaperTransitionHooks {
                     bounds = activeBounds,
                     clampToShortEdge = clampToShortEdge,
                 )
-                synchronized(targetBoundsLock) {
-                    lastScaleByLeash[surface] = transform.scale
-                }
+                state.lastScale = transform.scale
                 val tracing = Trace.isEnabled()
                 if (tracing) Trace.beginSection("OneUI wallpaper sync scale")
                 try {
@@ -332,15 +334,15 @@ internal object LauncherWallpaperTransitionHooks {
             // 固定回転 Recents スナップショット用の切り出し矩形を現在リーシュ／ディスプレイ座標系に正規化する。
             installed += ModernHook.aroundMethod(calculateCurrentRectF) { chain ->
                 val owner = chain.thisObject
-                val stockBounds = chain.args[0] as? Rect ?: return@aroundMethod chain.proceed()
-                val scale = chain.args[1] as? Float ?: return@aroundMethod chain.proceed()
+                val stockBounds = chain.getArg(0) as? Rect ?: return@aroundMethod chain.proceed()
+                val scale = chain.getArg(1) as? Float ?: return@aroundMethod chain.proceed()
                 val surface = if (owner != null) {
                     runCatching { surfaceField.get(owner) as? SurfaceControl }.getOrNull()
                 } else {
                     null
                 }
                 val targetBounds = if (surface != null) {
-                    synchronized(targetBoundsLock) { targetBoundsByLeash[surface] }
+                    synchronized(targetBoundsLock) { leashStates[surface]?.targetBounds }
                 } else {
                     null
                 }
@@ -369,7 +371,7 @@ internal object LauncherWallpaperTransitionHooks {
                     val surface = surfaceField.get(owner) as? SurfaceControl
                     if (surface != null) {
                         HomeFolderBridgeBlur.onWallpaperLeashEnded(surface)
-                        val lastScale = synchronized(targetBoundsLock) { lastScaleByLeash[surface] } ?: 1.0f
+                        val lastScale = synchronized(targetBoundsLock) { leashStates[surface]?.lastScale } ?: 1.0f
                         if (
                             !isOpenField.getBoolean(owner) &&
                             surface.isValid &&
@@ -387,7 +389,7 @@ internal object LauncherWallpaperTransitionHooks {
             }
 
             // 非同期破棄で後続遷移の新規 runner / wallpaperSurface を誤消去するレースを解消する。
-            if (destroyContract != null && destroyHandler != null) {
+            if (destroyContract != null && destroyWorker != null) {
                 installed += ModernHook.aroundMethod(destroyContract.destroyMethod) { chain ->
                     val owner = chain.thisObject ?: return@aroundMethod chain.proceed()
                     val lock = destroyContract.lockField.get(owner) ?: return@aroundMethod chain.proceed()
@@ -406,8 +408,7 @@ internal object LauncherWallpaperTransitionHooks {
                     if (capturedSurface != null) {
                         HomeFolderBridgeBlur.onWallpaperLeashEnded(capturedSurface)
                         synchronized(targetBoundsLock) {
-                            targetBoundsByLeash.remove(capturedSurface)
-                            lastScale = lastScaleByLeash.remove(capturedSurface) ?: 1.0f
+                            lastScale = leashStates.remove(capturedSurface)?.lastScale ?: 1.0f
                         }
                     }
                     if (
@@ -441,7 +442,9 @@ internal object LauncherWallpaperTransitionHooks {
                             }
                         }
                         if (Looper.myLooper() === mainLooper) {
-                            if (!destroyHandler.post(releaseTask)) {
+                            try {
+                                destroyWorker.execute(releaseTask)
+                            } catch (_: RejectedExecutionException) {
                                 releaseTask.run()
                             }
                         } else {
@@ -451,24 +454,22 @@ internal object LauncherWallpaperTransitionHooks {
                     null
                 }
             }
-        } catch (error: Exception) {
-            installed.asReversed().forEach { it.unhook() }
+        } catch (error: Throwable) {
+            destroyWorker?.shutdown()
+            installed.asReversed().forEach { runCatching { it.unhook() } }
             frames.close()
-            destroyThread?.quitSafely()
             throw error
         }
 
         // ホットリロード世代交代時に未処理の解放タスクを完了させたうえで安全にクリーンアップする。
         ModernHook.onGenerationRetired {
+            destroyWorker?.shutdown()
             HomeFolderBridgeBlur.resetForRetirement()
             synchronized(targetBoundsLock) {
-                targetBoundsByLeash.clear()
-                lastScaleByLeash.clear()
-                loggedScaleLeashes.clear()
+                leashStates.clear()
                 hookedRunnerClasses.clear()
             }
             frames.close()
-            destroyThread?.quitSafely()
         }
     }
 

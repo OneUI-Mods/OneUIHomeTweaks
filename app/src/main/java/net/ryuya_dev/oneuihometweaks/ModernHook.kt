@@ -157,16 +157,23 @@ object ModernHook {
     }
 
     @JvmStatic
-    fun hookAllConstructors(owner: Class<*>, callback: Callback): List<Handle> {
+    fun hookAllConstructors(owner: Class<*>, callback: Callback): List<Handle> =
+        registerConstructors(owner) { hookMethod(it, callback) }
+
+    @JvmStatic
+    fun aroundAllConstructors(owner: Class<*>, around: Around): List<Handle> =
+        registerConstructors(owner) { aroundMethod(it, around) }
+
+    private inline fun registerConstructors(owner: Class<*>, register: (Executable) -> Handle): List<Handle> {
         val installed = mutableListOf<Handle>()
         try {
             for (constructor in owner.declaredConstructors) {
                 constructor.isAccessible = true
-                installed += hookMethod(constructor, callback)
+                installed += register(constructor)
             }
             return installed
         } catch (error: Throwable) {
-            installed.forEach { it.unhook() }
+            installed.asReversed().forEach { runCatching { it.unhook() } }
             when (error) {
                 is RuntimeException -> throw error
                 is Error -> throw error

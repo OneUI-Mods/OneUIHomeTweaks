@@ -44,6 +44,38 @@ import kotlin.jvm.JvmField
 import kotlin.jvm.JvmStatic
 import kotlin.math.log
 
+/** 登録の完了を待つ間も、最後に指定された有効状態を保持する。 */
+internal class LiveTileRegistration {
+    var desiredEnabled = false
+        private set
+    var installing = false
+        private set
+    private var installed = false
+    private var unavailable = false
+
+    val enabled get() = installed && desiredEnabled
+    val diagnostic get() = when {
+        unavailable -> "unavailable"
+        !desiredEnabled -> "off"
+        installing -> "pending"
+        enabled -> "ready"
+        else -> "off"
+    }
+
+    fun setEnabled(value: Boolean): Boolean {
+        desiredEnabled = value
+        if (!value || installed || unavailable || installing) return false
+        installing = true
+        return true
+    }
+
+    fun complete(ready: Boolean) {
+        installing = false
+        installed = ready
+        unavailable = !ready
+    }
+}
+
 /* アプリのライフサイクル通知を妨げずに Samsung 標準のライブタイルを管理する。 */
 class RecentsLiveTileHooks {
     private val focus: RecentsFocusClient = RecentsFocusClient()
@@ -196,7 +228,11 @@ class RecentsLiveTileHooks {
                 if (foregroundRecents === a) foregroundRecents = null
             }
         }
-    private var diagnostic: String = "unavailable"
+    private var diagnostic: String = "off"
+    private var registration = LiveTileRegistration()
+    private var pendingApp: Application? = null
+    private var pendingLoader: ClassLoader? = null
+    private var pendingOnReady: ((Boolean) -> Unit)? = null
     private var error: String? = null
     private var stateChanged: Runnable = Runnable {}
 
@@ -251,12 +287,24 @@ class RecentsLiveTileHooks {
         }
     }
 
-    fun installWhenReady(app: Application, loader: ClassLoader?, complete: (Boolean) -> Unit) {
-        setDiagnostic("pending")
+    fun prepare(app: Application, loader: ClassLoader?, onReady: (Boolean) -> Unit) {
+        pendingApp = app
+        pendingLoader = loader
+        pendingOnReady = onReady
+        setDiagnostic("off")
+    }
+
+    private fun installWhenReady(app: Application, loader: ClassLoader?) {
+        val attempt = registration
         DiscoveryRetryRunner.feature("RECENTS_LIVE", onComplete = { ready ->
-            if (!ready) setDiagnostic("unavailable")
-            complete(ready)
+            if (attempt === registration && attempt.installing) {
+                attempt.complete(ready)
+                enabled = attempt.enabled && !failed
+                setDiagnostic(attempt.diagnostic)
+                pendingOnReady?.invoke(ready)
+            }
         }) {
+            if (attempt !== registration) return@feature false
             install(app, app.applicationInfo.sourceDir, loader)
             true
         }
@@ -590,17 +638,15 @@ class RecentsLiveTileHooks {
         )
         try {
             surface = RecentsLiveSurface(loader, Runnable { fallback("unsupported live surface") })
-            hook(
-                nativeInput,
-                false,
-                RecentsLiveTileHooks.Action { p: ModernHook.Param? ->
-                    if (
-                        p!!.args[0] as Int? == 0 &&
-                            ((p!!.args[1] as MotionEvent).getActionMasked() ==
-                                MotionEvent.ACTION_DOWN) &&
-                            handlerDisplay!!.invoke(p!!.thisObject) as Int? == 0
-                    )
-                        mainKeyInjector = handlerKeyInjector!!.invoke(p!!.thisObject)
+            hooks.add(
+                ModernHook.aroundMethod(nativeInput!!) { chain ->
+                    runHook {
+                        if (chain.getArg(0) == 0 &&
+                            (chain.getArg(1) as MotionEvent).actionMasked == MotionEvent.ACTION_DOWN &&
+                            handlerDisplay!!.invoke(chain.thisObject) == 0
+                        ) mainKeyInjector = handlerKeyInjector!!.invoke(chain.thisObject)
+                    }
+                    chain.proceed()
                 },
             )
             hook(
@@ -625,42 +671,44 @@ class RecentsLiveTileHooks {
                     }
                 },
             )
-            hook(
-                input,
-                false,
-                RecentsLiveTileHooks.Action { p: ModernHook.Param? ->
-                    if (p == null) return@Action
-                    val key = p.args[0] as? KeyEvent ?: return@Action
-                    if (key.keyCode != KeyEvent.KEYCODE_BACK) return@Action
-                    for (s in sessions.snapshotValues()) {
-                        if (s == null) continue
-                        val root = s.boundRoot ?: continue
-                        val activity: Activity? = foregroundRecents
-                        if (
-                            !s.held ||
-                                inputProxy!!.get(s.manager()) !== p.thisObject ||
-                                activity == null ||
-                                activity.getWindow().getDecorView() !== root
-                        )
-                            continue
-                        p.setResult(true)
-                        if (key.getAction() == KeyEvent.ACTION_UP && !key.isCanceled()) {
-                            root.post {
-                                if (sessions[s.manager()] != s || foregroundRecents !== activity) return@post
-                                surface!!.clearAndRunOnCommitted {
-                                    if (sessions[s.manager()] != s || foregroundRecents !== activity)
-                                        return@clearAndRunOnCommitted
-                                    release("back key")
-                                    try {
-                                        back.invoke(activity)
-                                    } catch (error: Throwable) {
-                                        HookEntry.log("RECENTS_LIVE_BACK_ERROR " + error)
+            hooks.add(
+                ModernHook.aroundMethod(input!!) { chain ->
+                    var consumed = false
+                    runHook {
+                        if (sessions.isEmpty()) return@runHook
+                        val key = chain.getArg(0) as? KeyEvent ?: return@runHook
+                        if (key.keyCode != KeyEvent.KEYCODE_BACK) return@runHook
+                        for (s in sessions.snapshotValues()) {
+                            if (s == null) continue
+                            val root = s.boundRoot ?: continue
+                            val activity: Activity? = foregroundRecents
+                            if (
+                                !s.held ||
+                                    inputProxy!!.get(s.manager()) !== chain.thisObject ||
+                                    activity == null ||
+                                    activity.getWindow().getDecorView() !== root
+                            )
+                                continue
+                            consumed = true
+                            if (key.getAction() == KeyEvent.ACTION_UP && !key.isCanceled()) {
+                                root.post {
+                                    if (sessions[s.manager()] != s || foregroundRecents !== activity) return@post
+                                    surface!!.clearAndRunOnCommitted {
+                                        if (sessions[s.manager()] != s || foregroundRecents !== activity)
+                                            return@clearAndRunOnCommitted
+                                        release("back key")
+                                        try {
+                                            back.invoke(activity)
+                                        } catch (error: Throwable) {
+                                            HookEntry.log("RECENTS_LIVE_BACK_ERROR " + error)
+                                        }
                                     }
                                 }
                             }
+                            break
                         }
-                        break
                     }
+                    if (consumed) true else chain.proceed()
                 },
             )
             hook(
@@ -679,129 +727,60 @@ class RecentsLiveTileHooks {
                 )
             )
             hooks.add(
-                ModernHook.hookMethod(
-                    dispatch,
-                    object : ModernHook.Callback() {
-                        override fun beforeHookedMethod(p: ModernHook.Param) {
-                            if (!enabled || failed || Looper.myLooper() != Looper.getMainLooper())
-                                return
-                            val v = p.thisObject as? View ?: return
-                            for (ss in sessions.snapshotValues()) {
-                                if (ss == null || !ss.held || v.rootView !== ss.boundRoot) continue
-                                try {
-                                    val original = p.args[0] as MotionEvent
-                                    var copy = RecentsLocalMotion.rebase(v, original)
-                                    val navigation = navigation(ss, v, copy ?: original)
-                                    if (navigation!!.cancelChild) {
-                                        if (copy == null) copy = MotionEvent.obtain(original)
-                                        copy.setAction(MotionEvent.ACTION_CANCEL)
-                                    } else if (navigation.consume) {
-                                        p.setResult(true)
-                                    }
-                                    if (navigation.command != 0) {
-                                        p.setObjectExtra("liveNavigationHome", ss)
-                                        p.setObjectExtra("liveNavigationKey", navigation.command)
-                                    }
-                                    if (copy != null) {
-                                        p.setObjectExtra("liveRawEvent", copy)
-                                        p.args[0] = copy
-                                        if (copy.getActionMasked() == MotionEvent.ACTION_DOWN)
-                                            HookEntry.log(
-                                                ("RECENTS_LIVE_INPUT_REBASED local=" +
-                                                    copy.getX() +
-                                                    "," +
-                                                    copy.getY() +
-                                                    " raw=" +
-                                                    copy.getRawX() +
-                                                    "," +
-                                                    copy.getRawY())
-                                            )
-                                    }
-                                } catch (error: Throwable) {
-                                    HookEntry.log("RECENTS_LIVE_INPUT_ERROR " + error)
-                                    release("input axes changed")
-                                }
-                                break
-                            }
+                ModernHook.aroundMethod(dispatch) { chain ->
+                    if (!enabled || failed || Looper.myLooper() != Looper.getMainLooper() || sessions.isEmpty())
+                        return@aroundMethod chain.proceed()
+                    val view = chain.thisObject as? View ?: return@aroundMethod chain.proceed()
+                    val session = sessions.snapshotValues().firstOrNull {
+                        it != null && it.held && view.rootView === it.boundRoot
+                    } ?: return@aroundMethod chain.proceed()
+                    var copy: MotionEvent? = null
+                    var command = 0
+                    var consume = false
+                    try {
+                        val args = try {
+                            val original = chain.getArg(0) as MotionEvent
+                            copy = RecentsLocalMotion.rebase(view, original)
+                            val navigation = navigation(session, view, copy ?: original)!!
+                            if (navigation.cancelChild) {
+                                if (copy == null) copy = MotionEvent.obtain(original)
+                                copy.action = MotionEvent.ACTION_CANCEL
+                            } else consume = navigation.consume
+                            command = navigation.command
+                            if (copy?.actionMasked == MotionEvent.ACTION_DOWN)
+                                HookEntry.log(
+                                    "RECENTS_LIVE_INPUT_REBASED local=${copy.x},${copy.y} raw=${copy.rawX},${copy.rawY}"
+                                )
+                            if (copy == null || consume) null else chain.args.toTypedArray().also { it[0] = copy }
+                        } catch (error: Throwable) {
+                            HookEntry.log("RECENTS_LIVE_INPUT_ERROR " + error)
+                            release("input axes changed")
+                            null
                         }
-
-                        override fun afterHookedMethod(p: ModernHook.Param) {
-                            run {
-                                val s =
-                                    p.getObjectExtra("liveNavigationHome")
-                                        as? RecentsLiveTileHooks.Session
-                                if (s != null && sessions.get(s.manager()) == s && s.held) {
-                                    s.boundRoot!!.post(
-                                        Runnable {
-                                            if (sessions.get(s.manager()) != s || !s.held)
-                                                return@Runnable
-                                            val injector = s.navigationInjector
-                                            val key: Int =
-                                                p.getObjectExtra("liveNavigationKey") as Int
-                                            val activity: Activity? = foregroundRecents
-                                            val reason =
-                                                if (key == KeyEvent.KEYCODE_HOME)
-                                                    "native navigation home"
-                                                else "native navigation back"
-                                            surface!!.clearAndRunOnCommitted(
-                                                Runnable {
-                                                    if (sessions.get(s.manager()) != s || !s.held)
-                                                        return@Runnable
-                                                    release(reason)
-                                                    try {
-                                                        if (
-                                                            key == KeyEvent.KEYCODE_BACK &&
-                                                                activity != null
-                                                        )
-                                                            back.invoke(activity)
-                                                        else
-                                                            injectKey!!.invoke(
-                                                                injector,
-                                                                key,
-                                                                Process.myUid() / 100000,
-                                                                0,
-                                                            )
-                                                    } catch (error: Throwable) {
-                                                        HookEntry.log(
-                                                            "RECENTS_LIVE_NAVIGATION_ERROR " + error
-                                                        )
-                                                    }
-                                                }
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                            val copy = p.getObjectExtra("liveRawEvent")
-                            if (copy is MotionEvent) {
-                                if (
-                                    BuildConfig.RECENTS_LIVE_TRACE &&
-                                        copy.getActionMasked() == MotionEvent.ACTION_UP
-                                ) {
-                                    val view = p.thisObject as? View
-                                    for (ss in sessions.snapshotValues()) {
-                                        if (view == null || ss == null || !ss.held || view.rootView !== ss.boundRoot)
-                                            continue
-                                        view.postDelayed(
-                                            Runnable {
-                                                if (sessions.get(ss.manager()) == ss)
-                                                    try {
-                                                        inspect(ss)
-                                                    } catch (error: Throwable) {
-                                                        HookEntry.log(
-                                                            "RECENTS_LIVE_INSPECT_ERROR " + error
-                                                        )
-                                                    }
-                                            },
-                                            750,
-                                        )
-                                    }
-                                }
-                                copy.recycle()
-                            }
+                        when {
+                            consume -> true
+                            args != null -> chain.proceed(args)
+                            else -> chain.proceed()
                         }
-                    },
-                )
+                    } finally {
+                        try {
+                            if (command != 0) postNavigation(session, command, back)
+                            if (BuildConfig.RECENTS_LIVE_TRACE && copy?.actionMasked == MotionEvent.ACTION_UP &&
+                                session.held && view.rootView === session.boundRoot
+                            ) {
+                                view.postDelayed({
+                                    if (sessions[session.manager()] === session) try {
+                                        inspect(session)
+                                    } catch (error: Throwable) {
+                                        HookEntry.log("RECENTS_LIVE_INSPECT_ERROR " + error)
+                                    }
+                                }, 750)
+                            }
+                        } finally {
+                            copy?.recycle()
+                        }
+                    }
+                }
             )
             hook(
                 decision,
@@ -839,15 +818,15 @@ class RecentsLiveTileHooks {
                         if (regionsArgIndex < 0) continue
                         dispatchMethod.isAccessible = true
                         hooks.add(
-                            ModernHook.hookMethod(
-                                dispatchMethod,
-                                object : ModernHook.Callback() {
-                                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                                        if (!enabled || failed) return
-                                        handleViewRootDispatchBlurRegions(p, regionsArgIndex)
-                                    }
-                                },
-                            ),
+                            ModernHook.aroundMethod(dispatchMethod) { chain ->
+                                if (!enabled || failed) return@aroundMethod chain.proceed()
+                                val replacement = handleViewRootDispatchBlurRegions(
+                                    chain.thisObject, chain.getArg(regionsArgIndex),
+                                ) ?: return@aroundMethod chain.proceed()
+                                val args = chain.args.toTypedArray()
+                                args[regionsArgIndex] = replacement
+                                chain.proceed(args)
+                            },
                         )
                     }
                     HookEntry.log(
@@ -933,78 +912,64 @@ class RecentsLiveTileHooks {
             // ライブ表示中のカードタップ時は、同一タスクなら停止・再起動を挟まずそのまま拡大復帰し、
             // 別タスクなら穴埋めフレームのコミット完了後にリリースして1フレーム消失を防ぐ。
             hooks.add(
-                ModernHook.hookMethod(
-                    performClickMethod,
-                    object : ModernHook.Callback() {
-                        override fun beforeHookedMethod(p: ModernHook.Param) {
-                            if (
-                                !enabled ||
-                                    failed ||
-                                    releasing ||
-                                    Looper.myLooper() != Looper.getMainLooper()
-                            ) {
-                                return
-                            }
-                            val view = p.thisObject as? View ?: return
-                            if (reenteringPerformClickView === view) return
-                            if (taskViewType == null || !taskViewType!!.isInstance(view)) return
-                            if (isRecentsScrolling(view)) return
-                            val root = view.getRootView() ?: return
-                            val activeSession =
-                                sessions.snapshotValues()
-                                    .firstOrNull { ss ->
-                                        ss != null && ss.held && ss.boundRoot === root
-                                    } ?: return
-                            if (activeSession.returning) {
-                                p.setResult(true)
-                                return
-                            }
-                            val liveSurface = surface ?: return
-                            val tasks = runCatching { taskList?.invoke(view) as? MutableList<*> }.getOrNull()
-                            val clickedTaskId = runCatching { taskId?.invoke(view) as? Int }.getOrNull() ?: -1
-                            val clickedScene = runCatching { taskScene?.invoke(view) as? View }.getOrNull()
-                            val isSingleLiveTask =
-                                if (tasks != null) tasks.size == 1
-                                else liveSurface.matchesBoundScene(clickedScene)
-                            if (
-                                isSingleLiveTask &&
-                                    clickedTaskId == activeSession.taskId &&
-                                    liveSurface.canAnimateReturnToApp()
-                            ) {
-                                p.setResult(true)
-                                activeSession.returning = true
-                                val started =
-                                    liveSurface.animateReturnToApp(
-                                        Runnable { completeLiveReturn(activeSession) },
-                                    )
-                                if (started) {
-                                    HookEntry.log("RECENTS_LIVE_RETURN_ANIM taskId=${activeSession.taskId}")
-                                    return
-                                }
-                                activeSession.returning = false
-                            }
-                            // 別タスク起動または拡大復帰非適用時は、1フレーム穴埋めコミットを待ってから実行する。
-                            p.setResult(true)
-                            activeSession.returning = true
-                            liveSurface.clearAndRunOnCommitted(
-                                Runnable {
-                                    activeSession.returning = false
-                                    if (sessions.get(activeSession.manager()) == activeSession && activeSession.held) {
-                                        release("recents task click committed")
-                                    }
-                                    if (view.isAttachedToWindow()) {
-                                        reenteringPerformClickView = view
-                                        try {
-                                            view.performClick()
-                                        } finally {
-                                            reenteringPerformClickView = null
-                                        }
-                                    }
-                                },
+                ModernHook.aroundMethod(performClickMethod) { chain ->
+                    if (!enabled || failed || releasing || Looper.myLooper() != Looper.getMainLooper() ||
+                        sessions.isEmpty()
+                    ) return@aroundMethod chain.proceed()
+                    val view = chain.thisObject as? View ?: return@aroundMethod chain.proceed()
+                    if (reenteringPerformClickView === view) return@aroundMethod chain.proceed()
+                    if (taskViewType == null || !taskViewType!!.isInstance(view)) return@aroundMethod chain.proceed()
+                    if (isRecentsScrolling(view)) return@aroundMethod chain.proceed()
+                    val root = view.getRootView() ?: return@aroundMethod chain.proceed()
+                    val activeSession =
+                        sessions.snapshotValues()
+                            .firstOrNull { ss ->
+                                ss != null && ss.held && ss.boundRoot === root
+                            } ?: return@aroundMethod chain.proceed()
+                    if (activeSession.returning) return@aroundMethod true
+                    val liveSurface = surface ?: return@aroundMethod chain.proceed()
+                    val tasks = runCatching { taskList?.invoke(view) as? MutableList<*> }.getOrNull()
+                    val clickedTaskId = runCatching { taskId?.invoke(view) as? Int }.getOrNull() ?: -1
+                    val clickedScene = runCatching { taskScene?.invoke(view) as? View }.getOrNull()
+                    val isSingleLiveTask =
+                        if (tasks != null) tasks.size == 1
+                        else liveSurface.matchesBoundScene(clickedScene)
+                    if (
+                        isSingleLiveTask &&
+                            clickedTaskId == activeSession.taskId &&
+                            liveSurface.canAnimateReturnToApp()
+                    ) {
+                        activeSession.returning = true
+                        val started =
+                            liveSurface.animateReturnToApp(
+                                Runnable { completeLiveReturn(activeSession) },
                             )
+                        if (started) {
+                            HookEntry.log("RECENTS_LIVE_RETURN_ANIM taskId=${activeSession.taskId}")
+                            return@aroundMethod true
                         }
-                    },
-                ),
+                        activeSession.returning = false
+                    }
+                    // 別タスク起動または拡大復帰非適用時は、1フレーム穴埋めコミットを待ってから実行する。
+                    activeSession.returning = true
+                    liveSurface.clearAndRunOnCommitted(
+                        Runnable {
+                            activeSession.returning = false
+                            if (sessions.get(activeSession.manager()) == activeSession && activeSession.held) {
+                                release("recents task click committed")
+                            }
+                            if (view.isAttachedToWindow()) {
+                                reenteringPerformClickView = view
+                                try {
+                                    view.performClick()
+                                } finally {
+                                    reenteringPerformClickView = null
+                                }
+                            }
+                        },
+                    )
+                    true
+                },
             )
             // 復帰とキャンセルでは、標準の終了処理がフォーカスを戻す前にポリシーを復元する。
             hook(
@@ -1101,12 +1066,32 @@ class RecentsLiveTileHooks {
                 IntentFilter(Intent.ACTION_SCREEN_OFF),
                 Context.RECEIVER_NOT_EXPORTED,
             )
-            setDiagnostic("off")
             HookEntry.log("RECENTS_LIVE_READY native orientation lifecycle 0.11")
         } catch (t: Throwable) {
-            uninstall()
+            // 探索保留の場合は再試行に必要な登録要求を残す。
+            removeHooks()
             if (t is Exception) throw t
             throw IllegalStateException(t)
+        }
+    }
+
+    private fun postNavigation(session: Session, key: Int, back: Method) {
+        if (sessions[session.manager()] !== session || !session.held) return
+        session.boundRoot?.post {
+            if (sessions[session.manager()] !== session || !session.held) return@post
+            val injector = session.navigationInjector
+            val activity = foregroundRecents
+            val reason = if (key == KeyEvent.KEYCODE_HOME) "native navigation home" else "native navigation back"
+            surface!!.clearAndRunOnCommitted {
+                if (sessions[session.manager()] !== session || !session.held) return@clearAndRunOnCommitted
+                release(reason)
+                try {
+                    if (key == KeyEvent.KEYCODE_BACK && activity != null) back.invoke(activity)
+                    else injectKey!!.invoke(injector, key, Process.myUid() / 100000, 0)
+                } catch (error: Throwable) {
+                    HookEntry.log("RECENTS_LIVE_NAVIGATION_ERROR " + error)
+                }
+            }
         }
     }
 
@@ -1490,11 +1475,10 @@ class RecentsLiveTileHooks {
         }
     }
 
-    private fun handleViewRootDispatchBlurRegions(p: ModernHook.Param, regionsArgIndex: Int) {
-        val getView = viewRootGetViewMethod ?: return
-        val vri = p.thisObject ?: return
-        val rootView = runCatching { getView.invoke(vri) as? View }.getOrNull() ?: return
-        val regions = p.args.getOrNull(regionsArgIndex)
+    private fun handleViewRootDispatchBlurRegions(vri: Any?, regions: Any?): Any? {
+        val getView = viewRootGetViewMethod ?: return null
+        if (vri == null) return null
+        val rootView = runCatching { getView.invoke(vri) as? View }.getOrNull() ?: return null
         val regionArray = regions as? Array<*>
         val regionCount = regionArray?.size ?: 0
         val ownerActivity = unwrapActivity(rootView.context)
@@ -1530,7 +1514,7 @@ class RecentsLiveTileHooks {
                 lastLauncherHadBlur = false
                 lastLauncherBlurSpec = null
             }
-            return
+            return null
         }
 
         val recentsDecor =
@@ -1538,7 +1522,7 @@ class RecentsLiveTileHooks {
         val isRecentsRoot =
             (recentsDecor != null && rootView === recentsDecor) ||
                 (ownerActivity != null && recentsType != null && recentsType!!.isInstance(ownerActivity))
-        if (!isRecentsRoot) return
+        if (!isRecentsRoot) return null
 
         // ライブカード表示中は OneUiRecentsWallpaperBlur が背景ブラーを単独担当するため、
         // One UI の WallpaperBlurView が再設定したネイティブブラー領域を抑止して二重ブラー・二重 ColorCurve を防ぎつつ、
@@ -1558,15 +1542,12 @@ class RecentsLiveTileHooks {
                         colorCurve = liveSpec.colorCurve,
                     )
                 }
-                val emptyArray = emptyBlurRegionArrayFor(regions)
-                if (emptyArray != null) {
-                    p.args[regionsArgIndex] = emptyArray
-                }
+                return emptyBlurRegionArrayFor(regions)
             }
-            return
+            return null
         }
 
-        val session = activePreserveSession ?: return
+        val session = activePreserveSession ?: return null
         // 壁紙リーシュ直上の橋渡しブラーが表示中のあいだ、RecentsActivity 側の中途半端なブラーによる
         // 二重ブラーを防ぐ。ホールド確定 (session.held=true) で自動的に解除される。
         if (
@@ -1577,11 +1558,9 @@ class RecentsLiveTileHooks {
                 incomingRegionCount = regionCount,
             )
         ) {
-            val emptyArray = emptyBlurRegionArrayFor(regions)
-            if (emptyArray != null) {
-                p.args[regionsArgIndex] = emptyArray
-            }
+            return emptyBlurRegionArrayFor(regions)
         }
+        return null
     }
 
     private fun extractBlurSpecFromRegions(
@@ -1782,24 +1761,39 @@ class RecentsLiveTileHooks {
     }
 
     fun setEnabled(value: Boolean) {
-        if (hooks.isEmpty()) {
-            enabled = false
-            if (diagnostic != "pending") setDiagnostic("unavailable")
+        if (failed) return
+        val app = pendingApp ?: return
+        val start = registration.setEnabled(value)
+        if (start) {
+            setDiagnostic(registration.diagnostic)
+            installWhenReady(app, pendingLoader)
             return
         }
-        val next: Boolean = value && !failed
+        if (registration.installing || hooks.isEmpty()) {
+            setDiagnostic(registration.diagnostic)
+            return
+        }
+        val next = registration.enabled
         if (next == enabled) return
         enabled = next
         if (!enabled) release("disabled") else if (sessions.isEmpty()) setDiagnostic("ready")
     }
 
-    fun diagnostic(): String {
-        return diagnostic
-    }
+    fun diagnostic(): String = diagnostic
 
-    internal fun idleForHotReload() = sessions.isEmpty() && !releasing && foregroundRecents == null
+    internal fun idleForHotReload() =
+        !registration.installing && sessions.isEmpty() && !releasing && foregroundRecents == null
 
     fun uninstall() {
+        registration = LiveTileRegistration()
+        pendingApp = null
+        pendingLoader = null
+        pendingOnReady = null
+        hookClassLoader = null
+        removeHooks()
+    }
+
+    private fun removeHooks() {
         enabled = false
         release("uninstall")
         recentsStartedManagers.clear()
@@ -1830,11 +1824,11 @@ class RecentsLiveTileHooks {
         @Throws(Exception::class) fun run(p: ModernHook.Param?)
     }
 
-    private inline fun runHook(p: ModernHook.Param, action: () -> Unit) {
+    private inline fun runHook(p: ModernHook.Param? = null, action: () -> Unit) {
         if (
             !enabled ||
                 failed ||
-                p.hasThrowable() ||
+                p?.hasThrowable() == true ||
                 Looper.myLooper() != Looper.getMainLooper()
         )
             return

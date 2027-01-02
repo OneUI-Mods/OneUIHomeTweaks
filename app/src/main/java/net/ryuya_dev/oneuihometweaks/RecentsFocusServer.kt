@@ -18,7 +18,6 @@ import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleName
-import io.github.libxposed.api.XposedInterface.Chain
 import java.lang.Boolean as JavaBoolean
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
@@ -28,6 +27,35 @@ import java.util.List
 import kotlin.jvm.JvmField
 import kotlin.jvm.JvmStatic
 import kotlin.math.log
+
+/** 大規模なサービスの一括処理を避け、検証済みの呼び出し元と同名の全オーバーロードを選ぶ。 */
+internal object RecentsFocusDeopt {
+    val layer1Exclusions = setOf(
+        "com.android.server.wm.ActivityTaskManagerService",
+        "com.android.server.wm.ActivityRecord",
+        "com.android.server.wm.WindowManagerService",
+    )
+    val focusCallers = setOf(
+        "updateFocusedWindowLocked", "relayoutWindow", "addWindow", "removeWindow",
+        "finishDrawingWindow", "setFocusedApp", "setFocusedTask", "moveTaskToTop",
+        "handleAppDied", "onDisplayChanged", "performSurfacePlacement",
+    )
+    val stateCallers = setOf(
+        "setState", "makeActiveIfNeeded", "completeResumeLocked", "startPausing",
+        "completePause", "makeFinishingLocked", "destroyIfPossible", "destroyed",
+        "stopIfPossible", "activityStopped", "onWindowsVisible", "setVisibility",
+    )
+
+    fun filterLayer1TargetClasses(
+        owners: Set<Class<*>>,
+        excludedClassNames: Set<String>,
+    ): Set<Class<*>> = owners.filterTo(linkedSetOf()) {
+        it.name !in excludedClassNames && it.name.removeSuffix("\$H") !in excludedClassNames
+    }
+
+    fun selectCallers(owner: Class<*>, names: Set<String>): Collection<Method> =
+        owner.declaredMethods.filter { it.name in names }
+}
 
 /* Samsung のコア状態をプロセス単位で配信する。アプリ側のフックや全体設定の変更は行わない。 */
 @SuppressLint(
@@ -284,7 +312,8 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
     @Throws(Exception::class)
     private fun installActiveHooks() {
         if (installed) return
-        installWithLayer1(::registerActiveHooks)
+        // 世代復元時にも外側の一括処理へ大規模な宣言クラスを混ぜない。
+        ModernHook.collectHookedClasses(::registerActiveHooks)
     }
 
     private fun registerActiveHooks() {
@@ -292,12 +321,12 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
             hooks.add(
                 ModernHook.aroundMethod(
                     schedule,
-                    ModernHook.Around { chain: Chain? ->
+                    ModernHook.Around { chain ->
                         // コア状態を含む処理だけをウィンドウ管理のロックで直列化する。
                         var containsCore: Boolean = false
                         try {
                             for (item in
-                                getItems.invoke(chain!!.getArgs().get(0)) as MutableList<*>) if (
+                                getItems.invoke(chain.getArg(0)) as MutableList<*>) if (
                                 coreItem.isInstance(item)
                             ) {
                                 containsCore = true
@@ -309,42 +338,39 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
                             }
                         }
                         if (!containsCore)
-                            return@Around chain!!.proceed(chain!!.getArgs().toTypedArray())
+                            return@Around chain.proceed()
                         synchronized(lock) {
+                            val owned = active ?: return@synchronized chain.proceed()
                             val changes = ArrayList<Array<Any?>?>()
-                            if (active != null) {
-                                try {
-                                    val transaction = chain!!.getArgs().get(0)
-                                    val client =
-                                        (getClient.invoke(transaction) as IInterface).asBinder()
-                                    if (client == active!!.process) {
-                                        val lease = policy.current()
-                                        if (lease != null)
-                                            for (item in
-                                                getItems.invoke(transaction) as MutableList<*>) {
-                                                if (!coreItem.isInstance(item)) continue
-                                                val original: Bundle? =
-                                                    stateField.get(item) as Bundle?
-                                                val patched = Bundle(original)
-                                                patched.putInt(
-                                                    RecentsFocusServer.KEY,
-                                                    if (lease.mode == RecentsFocusPolicy.PRESERVE) 1
-                                                    else 0,
-                                                )
-                                                changes.add(arrayOf<Any?>(item, original))
-                                                stateField.set(item, patched)
-                                            }
-                                    }
-                                } catch (error: Throwable) {
-                                    undo(changes)
-                                    changes.clear()
-                                    fail(error)
+                            try {
+                                val transaction = chain.getArg(0)
+                                val client =
+                                    (getClient.invoke(transaction) as IInterface).asBinder()
+                                if (client == owned.process) {
+                                    val lease = policy.current()
+                                    if (lease != null)
+                                        for (item in
+                                            getItems.invoke(transaction) as MutableList<*>) {
+                                            if (!coreItem.isInstance(item)) continue
+                                            val original: Bundle? =
+                                                stateField.get(item) as Bundle?
+                                            val patched = Bundle(original)
+                                            patched.putInt(
+                                                RecentsFocusServer.KEY,
+                                                if (lease.mode == RecentsFocusPolicy.PRESERVE) 1
+                                                else 0,
+                                            )
+                                            changes.add(arrayOf<Any?>(item, original))
+                                            stateField.set(item, patched)
+                                        }
                                 }
+                            } catch (error: Throwable) {
+                                undo(changes)
+                                changes.clear()
+                                fail(error)
                             }
                             try {
-                                return@synchronized chain!!.proceed(
-                                    chain!!.getArgs().toTypedArray(),
-                                )
+                                return@synchronized chain.proceed()
                             } finally {
                                 undo(changes)
                             }
@@ -362,22 +388,19 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
                         Boolean::class.javaPrimitiveType,
                     )
             hooks.add(
-                ModernHook.hookMethod(
-                    focus,
-                    object : ModernHook.Callback() {
-                        override fun afterHookedMethod(p: ModernHook.Param) {
-                            if (active == null) return
-                            synchronized(lock) {
-                                val owned = active ?: return
-                                try {
-                                    if (!validForeground(owned)) restore("left owned recents")
-                                } catch (error: Throwable) {
-                                    fail(error)
-                                }
-                            }
+                ModernHook.aroundMethod(focus) { chain ->
+                    val result = chain.proceed()
+                    if (active == null) return@aroundMethod result
+                    synchronized(lock) {
+                        val owned = active ?: return@synchronized
+                        try {
+                            if (!validForeground(owned)) restore("left owned recents")
+                        } catch (error: Throwable) {
+                            fail(error)
                         }
-                    },
-                ),
+                    }
+                    result
+                },
             )
             val recordType =
                 DexSymbols.findClass("com.android.server.wm.ActivityRecord", false, loader)
@@ -385,19 +408,26 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
                 DexSymbols.findClass("com.android.server.wm.ActivityRecord\$State", false, loader)
             val setState = recordType.compatibleMethod("setState", stateType, String::class.java)
             hooks.add(
-                ModernHook.hookMethod(
-                    setState,
-                    object : ModernHook.Callback() {
-                        override fun afterHookedMethod(p: ModernHook.Param) {
-                            val observed = active ?: return
-                            if (p.thisObject !== observed.record || (p.args[0] as Enum<*>).name == "RESUMED") return
-                            synchronized(lock) {
-                                if (active === observed) restore("source lifecycle changed")
-                            }
+                ModernHook.aroundMethod(setState) { chain ->
+                    val result = chain.proceed()
+                    val observed = active ?: return@aroundMethod result
+                    if (chain.thisObject === observed.record && (chain.getArg(0) as Enum<*>).name != "RESUMED") {
+                        synchronized(lock) {
+                            if (active === observed) restore("source lifecycle changed")
                         }
-                    },
-                ),
+                    }
+                    result
+                },
             )
+            // 小さい転送クラスだけは全ラッパーを含める。機種固有のメソッド欠落は許容する。
+            runCatching { ModernHook.deoptimize(schedule) }
+            runCatching { ModernHook.deoptimizeClassesLayer1(lifecycle.javaClass) }
+            deoptimizeCallers(wms.javaClass, RecentsFocusDeopt.focusCallers, focus)
+            deoptimizeCallers(recordType, RecentsFocusDeopt.stateCallers, setState)
+            runCatching {
+                val display = Class.forName("com.android.server.wm.DisplayContent", false, loader)
+                deoptimizeCallers(display, setOf("updateFocusedWindowLocked", "setFocusedApp"))
+            }
             installed = true
         } catch (error: Throwable) {
             for (hook in hooks) try {
@@ -638,9 +668,19 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
             recovery = null
         }
 
-        /** システムでは登録した宣言クラスと、その直下の Handler 派生クラスだけを同期処理する。 */
-        private fun installWithLayer1(register: () -> Unit) {
-            val owners = ModernHook.collectHookedClasses(register)
+        private fun deoptimizeCallers(owner: Class<*>, names: Set<String>, target: Method? = null) {
+            if (target != null) runCatching { ModernHook.deoptimize(target) }
+            val methods = runCatching { RecentsFocusDeopt.selectCallers(owner, names) }.getOrNull() ?: return
+            for (method in methods) {
+                if (method != target) runCatching { ModernHook.deoptimize(method) }
+            }
+        }
+
+        /** 除外した宣言クラスは内部の Handler も探索しない。 */
+        private fun installWithLayer1(excludedClassNames: Set<String>, register: () -> Unit) {
+            val owners = RecentsFocusDeopt.filterLayer1TargetClasses(
+                ModernHook.collectHookedClasses(register), excludedClassNames,
+            )
             val targets = owners.toMutableSet()
             for (owner in owners) {
                 // 一部の内部クラスを解決できなくても、宣言クラス自体は対象に残す。
@@ -659,7 +699,7 @@ class RecentsFocusServer private constructor(atm: Any, loader: ClassLoader) {
             val scope = SystemUiHookScope { HookEntry.log("RECENTS_FOCUS_SCOPE $it") }
             try {
                 SystemUiHookScopes.bind(scope) {
-                    installWithLayer1 {
+                    installWithLayer1(RecentsFocusDeopt.layer1Exclusions) {
                         StockLauncherActivityRetention.install(loader)
                         if (StockLauncherActivityRetention.available) {
                             StockLauncherActivityRetention.policy = StockLauncherActivityRetention.Policy(

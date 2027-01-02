@@ -10,7 +10,6 @@ import android.content.res.Configuration
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.View
@@ -33,13 +32,14 @@ class VolumeHooks {
     private var failureDetail: String = "Volume hook stopped"
     private var context: Context? = null
     private var main: Handler? = null
-    private var worker: Handler? = null
+    @Volatile private var requestRefresh: (() -> Unit)? = null
+    private var stopObserving: (() -> Unit)? = null
     private var panel: WeakReference<Any?> = WeakReference<Any?>(null)
     private var recreate: Method? = null
     private var lightPreset: Int = 0
     private var darkPreset: Int = 0
     private var lastBlur: String = ""
-    private val volumeStar = VolumeStarHooks { worker?.post { refresh() } }
+    private val volumeStar = VolumeStarHooks { requestRefresh?.invoke() }
 
     @Throws(Exception::class)
     fun install(app: Context, loader: ClassLoader?) {
@@ -227,23 +227,28 @@ class VolumeHooks {
                 }
             },
         )
-        val thread = HandlerThread("OneUiVolumeConfig")
-        thread.start()
-        worker = Handler(thread.getLooper())
-        val observer = object : ContentObserver(worker) {
-            override fun onChange(selfChange: Boolean, uri: Uri?) = refresh()
+        val worker = BackgroundExecutors.serial("OneUiVolumeConfig")
+        fun requestRead() {
+            if (!retired && !failed) runCatching { worker.execute { refresh() } }
+        }
+        requestRefresh = ::requestRead
+        val observer = object : ContentObserver(main) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) = requestRead()
         }
         val unlocked = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent) {
-                if (Intent.ACTION_USER_UNLOCKED == intent.action) worker?.post { refresh() }
+                if (Intent.ACTION_USER_UNLOCKED == intent.action) requestRead()
             }
+        }
+        stopObserving = {
+            worker.shutdown()
+            requestRefresh = null
+            runCatching { app.contentResolver.unregisterContentObserver(observer) }
+            runCatching { app.unregisterReceiver(unlocked) }
         }
         ModernHook.onGenerationRetired {
             retired = true
-            runCatching { app.contentResolver.unregisterContentObserver(observer) }
-            runCatching { app.unregisterReceiver(unlocked) }
-            worker?.removeCallbacksAndMessages(null)
-            thread.quitSafely()
+            stopObserving?.invoke()
             if (mode != 0) {
                 mode = 0
                 volumeStar.setMode(0)
@@ -251,11 +256,19 @@ class VolumeHooks {
             }
         }
         ModernHook.afterGenerationActivation {
-            val current = SystemUiLiveObjects.find("volume-panel")
-            if (panelClass.isInstance(current)) panel = WeakReference(current)
-            app.contentResolver.registerContentObserver(ConfigProvider.URI!!, false, observer)
-            app.registerReceiver(unlocked, IntentFilter(Intent.ACTION_USER_UNLOCKED), Context.RECEIVER_NOT_EXPORTED)
-            worker?.post { refresh() }
+            if (retired || failed) {
+                worker.shutdown()
+                return@afterGenerationActivation
+            }
+            try {
+                val current = SystemUiLiveObjects.find("volume-panel")
+                if (panelClass.isInstance(current)) panel = WeakReference(current)
+                app.contentResolver.registerContentObserver(ConfigProvider.URI!!, false, observer)
+                app.registerReceiver(unlocked, IntentFilter(Intent.ACTION_USER_UNLOCKED), Context.RECEIVER_NOT_EXPORTED)
+                requestRead()
+            } catch (error: Throwable) {
+                disable(error)
+            }
         }
         HookEntry.log("VOLUME_HOOK_READY native context + native recreate")
     }
@@ -364,6 +377,7 @@ class VolumeHooks {
     private fun disable(t: Throwable) {
         val restore: Boolean = !failed
         failed = true
+        stopObserving?.invoke()
         failureDetail = "Volume: " + t.javaClass.getSimpleName()
         mode = 0
         volumeStar.setMode(0)

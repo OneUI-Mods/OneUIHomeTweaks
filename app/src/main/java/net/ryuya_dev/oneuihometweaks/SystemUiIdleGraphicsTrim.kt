@@ -7,11 +7,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.atomic.AtomicBoolean
 import net.ryuya_dev.oneuihometweaks.compat.DexRuntimeCache
 import org.luckypray.dexkit.DexKitBridge
@@ -81,7 +81,7 @@ internal object SystemUiIdleGraphicsTrim {
 
     fun install(app: Context, loader: ClassLoader) {
         val handles = mutableListOf<ModernHook.Handle>()
-        var pendingThread: HandlerThread? = null
+        var pendingWorker: ThreadPoolExecutor? = null
         var cleanup: (() -> Unit)? = null
         try {
             val bindings =
@@ -115,9 +115,8 @@ internal object SystemUiIdleGraphicsTrim {
                 hrClass.getDeclaredField("CACHE_TRIM_ALL").apply { isAccessible = true }.getInt(null)
 
             val main = Handler(Looper.getMainLooper())
-            val thread = HandlerThread("OneUiSystemUiTrimConfig").apply { start() }
-            pendingThread = thread
-            val worker = Handler(thread.looper)
+            val worker = BackgroundExecutors.serial("OneUiSystemUiTrimConfig")
+            pendingWorker = worker
 
             val enabled = AtomicBoolean(DEFAULT_ENABLED)
             val retired = AtomicBoolean(false)
@@ -133,7 +132,7 @@ internal object SystemUiIdleGraphicsTrim {
                 runCatching {
                     // 描画コンテキストを維持したまま、CPUグリフキャッシュと未使用GPUスクラッチだけを解放する。
                     trimCaches.invoke(null, cacheTrimAll)
-                    worker.post {
+                    worker.execute {
                         if (!retired.get()) {
                             val purged = NativeHeapPurge.purge()
                             HookEntry.log("SYSTEMUI_GRAPHICS_TRIM_EXECUTED heapPurged=$purged")
@@ -188,8 +187,10 @@ internal object SystemUiIdleGraphicsTrim {
             }
 
             val observer =
-                object : ContentObserver(worker) {
-                    override fun onChange(selfChange: Boolean) = readConfig()
+                object : ContentObserver(main) {
+                    override fun onChange(selfChange: Boolean) {
+                        if (!retired.get()) runCatching { worker.execute { readConfig() } }
+                    }
                 }
             val screenOffReceiver =
                 object : BroadcastReceiver() {
@@ -202,34 +203,35 @@ internal object SystemUiIdleGraphicsTrim {
             val close = {
                 retired.set(true)
                 main.removeCallbacks(trimTask)
-                worker.removeCallbacksAndMessages(null)
+                worker.shutdown()
                 runCatching { app.contentResolver.unregisterContentObserver(observer) }
                 runCatching { app.unregisterReceiver(screenOffReceiver) }
-                thread.quit()
                 Unit
             }
             cleanup = close
             ModernHook.onGenerationRetired(close)
             ModernHook.afterGenerationActivation {
                 if (retired.get()) return@afterGenerationActivation
-                runCatching {
+                try {
                     ConfigProvider.URI?.let { app.contentResolver.registerContentObserver(it, false, observer) }
-                }
-                runCatching {
                     app.registerReceiver(
                         screenOffReceiver,
                         IntentFilter(Intent.ACTION_SCREEN_OFF),
                         Context.RECEIVER_NOT_EXPORTED,
                     )
+                    runCatching { worker.execute { readConfig() } }
+                } catch (error: Throwable) {
+                    close()
+                    handles.asReversed().forEach { runCatching { it.unhook() } }
+                    HookEntry.log("SYSTEMUI_GRAPHICS_TRIM_UNAVAILABLE $error")
                 }
-                worker.post { readConfig() }
             }
             HookEntry.log(
                 "SYSTEMUI_GRAPHICS_TRIM_READY class=$controllerName hide=$hideName show=$showName field=$expandedName"
             )
         } catch (error: Throwable) {
             handles.asReversed().forEach { runCatching { it.unhook() } }
-            cleanup?.invoke() ?: pendingThread?.quit()
+            cleanup?.invoke() ?: pendingWorker?.shutdown()
             if (error is DexRuntimeCache.PendingDiscoveryException) throw error
             HookEntry.log(
                 "SYSTEMUI_GRAPHICS_TRIM_UNAVAILABLE ${error.javaClass.simpleName}: ${error.message}"

@@ -12,18 +12,18 @@ import android.graphics.drawable.AnimationDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.AudioManager
-import android.os.Handler
 import android.util.SparseArray
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.ref.WeakReference
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Keeps the stock Quick Panel image resources off the first composition's critical path. */
+/** クイックパネルの純正画像を初回の合成より前に準備する。 */
 internal class QuickPanelIconCache(
     private val app: Context,
-    private val worker: Handler,
+    private val worker: ThreadPoolExecutor,
     loader: ClassLoader?,
 ) : ComponentCallbacks {
     private enum class SoundIcon(val id: Int, val entry: String, val frames: Int) {
@@ -48,7 +48,7 @@ internal class QuickPanelIconCache(
     @Volatile private var prepared: Prepared? = null
     @Volatile private var tileResources = WeakReference<Resources>(null)
     @Volatile private var retired = false
-    private var enabled = false // Written and read on the Quick Panel worker.
+    private var enabled = false // クイックパネルのワーカーからのみ読み書きする。
     private val audio = checkNotNull(app.getSystemService(AudioManager::class.java))
     private val loggedHit = AtomicBoolean()
     private val loggedTileHit = AtomicBoolean()
@@ -76,7 +76,7 @@ internal class QuickPanelIconCache(
                 val cache = prepared ?: return
                 if (id.getInt(param.thisObject) != cache.icon.id) return
                 val resources = matchingResources(cache, param.args[0]) ?: return
-                // Keep animation position, callbacks, bounds, and tint owned by each view.
+                // アニメーション位置、コールバック、境界、色は各ビューで管理する。
                 param.setResult(cache.state.newDrawable(resources).mutate())
                 if (loggedHit.compareAndSet(false, true)) {
                     HookEntry.log("QUICK_PANEL_SOUND_ICONS_REUSED ${cache.icon.name}")
@@ -84,19 +84,13 @@ internal class QuickPanelIconCache(
             }
         })
         val tileHandles = mutableListOf<ModernHook.Handle>()
-        ModernHook.onGenerationRetired {
-            retired = true
-            worker.removeCallbacks(prepareIcons)
-            prepared = null
-            tileResources.clear()
-            runCatching { app.unregisterComponentCallbacks(this) }
-            runCatching { app.unregisterReceiver(ringerChanges) }
-        }
+        ModernHook.onGenerationRetired(::close)
         ModernHook.afterGenerationActivation {
+            if (retired) return@afterGenerationActivation
             try {
                 app.registerReceiver(
                     ringerChanges, IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION),
-                    null, worker, Context.RECEIVER_NOT_EXPORTED,
+                    null, null, Context.RECEIVER_NOT_EXPORTED,
                 )
                 app.registerComponentCallbacks(this)
             } catch (error: RuntimeException) {
@@ -133,6 +127,16 @@ internal class QuickPanelIconCache(
         }
     }
 
+    fun close() {
+        if (retired) return
+        retired = true
+        worker.queue.remove(prepareIcons)
+        prepared = null
+        tileResources.clear()
+        runCatching { app.unregisterComponentCallbacks(this) }
+        runCatching { app.unregisterReceiver(ringerChanges) }
+    }
+
     private fun matchingResources(cache: Prepared, context: Any?): Resources? {
         val resources = (context as? Context)?.resources ?: return null
         if (cache.matches(resources)) return resources
@@ -143,13 +147,13 @@ internal class QuickPanelIconCache(
         return null
     }
 
-    // Called by the existing configuration reader on the worker thread.
+    // 設定の読み取りと同じワーカーで呼び出す。
     fun setEnabled(value: Boolean) {
         if (retired || enabled == value) return
         enabled = value
-        worker.removeCallbacks(prepareIcons)
+        worker.queue.remove(prepareIcons)
         if (value) {
-            worker.post(prepareIcons)
+            runCatching { worker.execute(prepareIcons) }
         } else {
             tileResources.clear()
             prepared = null
@@ -160,14 +164,14 @@ internal class QuickPanelIconCache(
 
     private fun schedulePreparation() {
         if (retired) return
-        worker.removeCallbacks(prepareIcons)
-        worker.post(prepareIcons)
+        worker.queue.remove(prepareIcons)
+        runCatching { worker.execute(prepareIcons) }
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onLowMemory() {
-        worker.removeCallbacks(prepareIcons)
-        worker.post { prepared = null }
+        worker.queue.remove(prepareIcons)
+        runCatching { worker.execute { prepared = null } }
     }
 
     private fun prepare() {
@@ -186,7 +190,7 @@ internal class QuickPanelIconCache(
             val assets = resources.assets
             val densityDpi = resources.displayMetrics.densityDpi
             prepared = null
-            // These stock animation lists contain only unthemed WebP resources.
+            // 純正アニメーションはテーマ非依存の WebP のみで構成される。
             val drawable = resources.getDrawable(icon.id, null) as? AnimationDrawable ?: return
             val state = drawable.constantState ?: return
             check(drawable.numberOfFrames == icon.frames && drawable.isOneShot)
@@ -196,7 +200,7 @@ internal class QuickPanelIconCache(
             }
             val tiles = previous?.tiles ?: prepareStaticTiles(resources)
             val next = Prepared(icon, assets, configuration, densityDpi, state, tiles)
-            if (size <= MAX_BITMAP_BYTES && next.matches(resources)) {
+            if (!retired && size <= MAX_BITMAP_BYTES && next.matches(resources)) {
                 prepared = next
                 HookEntry.log("QUICK_PANEL_SOUND_ICONS_PREPARED ${icon.name} bytes=$size")
             } else if (size > MAX_BITMAP_BYTES) {
@@ -233,7 +237,7 @@ internal class QuickPanelIconCache(
         const val FRAME_DURATION_MS = 16
         const val MAX_BITMAP_BYTES = 16L * 1024 * 1024
         const val MAX_STATIC_BYTES = 2L * 1024 * 1024
-        // One-frame WebP assets observed on the UI thread in the BZI9 resource trace.
+        // BZI9 の描画時に観測した単一フレームの WebP。
         val STATIC_TILE_NAMES = mapOf(
             0x7e08053a to "airplane_off_00000",
             0x7e0805e1 to "camera_on_00035",

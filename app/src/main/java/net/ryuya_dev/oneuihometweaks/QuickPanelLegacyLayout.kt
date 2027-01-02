@@ -7,6 +7,7 @@ import net.ryuya_dev.oneuihometweaks.compat.compatibleField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleName
 import java.lang.Boolean as JavaBoolean
+import java.lang.ref.WeakReference
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -20,10 +21,63 @@ import kotlin.jvm.JvmField
 import kotlin.jvm.JvmRecord
 import kotlin.jvm.JvmStatic
 
-/* Reuses BZI9's retained BarWithTile renderer through an immutable presentation list. */
+/** 世代が変わったらマップごと交換し、解決中の旧世代の値を新世代に書き込ませない。 */
+internal class LegacyFieldCache(private val name: String) {
+    private class Fields(val generation: Long) {
+        val values = ConcurrentHashMap<Class<*>, Field>()
+    }
+
+    @Volatile private var fields = Fields(-1)
+
+    fun get(owner: Class<*>): Field {
+        val generation = DexSymbols.generation
+        val current = fields.takeIf { it.generation == generation } ?: replace(generation)
+        return current.values.getOrPut(owner) { owner.compatibleField(name) }
+    }
+
+    @Synchronized private fun replace(generation: Long): Fields {
+        if (fields.generation != generation) fields = Fields(generation)
+        return fields
+    }
+}
+
+/** 編集中は変換済みの表示リストを返さず、毎回フローの現在値を確認する。 */
+internal class LegacyPresentationCache {
+    private var lastSource: MutableList<*>? = null
+    private var lastResult: MutableList<*>? = null
+    private var cachedEditFlow = WeakReference<Any?>(null)
+    private var lastGeneration = -1L
+
+    inline fun read(
+        value: MutableList<*>,
+        generation: Long,
+        findFlow: () -> Any?,
+        editing: (Any) -> Boolean,
+        present: () -> MutableList<*>,
+    ): MutableList<*> {
+        val same = value === lastSource && lastGeneration == generation
+        val cached = if (same) cachedEditFlow.get() else null
+        val flow = cached ?: findFlow()
+        if (flow != null && editing(flow)) return value
+        if (!same) {
+            lastResult = present()
+            lastSource = value
+            lastGeneration = generation
+        }
+        if (cached == null && (flow != null || !same)) cachedEditFlow = WeakReference(flow)
+        return checkNotNull(lastResult)
+    }
+}
+
+/* BZI9 の純正 BarWithTile を表示用リストから再利用する。 */
 class QuickPanelLegacyLayout(owner: QuickPanelHooks, loader: ClassLoader?) {
     private val owner: QuickPanelHooks
     private var previewState: Any? = null
+    private val viewModel = LegacyFieldCache("viewModel")
+    private val sceneViewModel = LegacyFieldCache("sceneViewModel")
+    private val delegate = LegacyFieldCache("\$\$delegate_0")
+    private val editMode = LegacyFieldCache("editMode")
+    private val categoryField = LegacyFieldCache("category")
     private val item: Field
     private val width: Field
     private val height: Field
@@ -105,17 +159,11 @@ class QuickPanelLegacyLayout(owner: QuickPanelHooks, loader: ClassLoader?) {
         val store =
             DexSymbols.findClass(QuickPanelLegacyLayout.PANEL + "PanelItemStoreImpl", false, loader)
         owner.add(
-            ModernHook.hookMethod(
-                store.compatibleDeclaredMethod("getItem", String::class.java),
-                object : ModernHook.Callback() {
-                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                        if (owner.legacy()) {
-                            val alias = aliases.get(p.args[0])
-                            if (alias != null) p.setResult(alias)
-                        }
-                    }
-                },
-            )
+            ModernHook.aroundMethod(store.compatibleDeclaredMethod("getItem", String::class.java)) { chain ->
+                if (!owner.legacy()) return@aroundMethod chain.proceed()
+                val key = chain.getArg(0) as? String ?: return@aroundMethod chain.proceed()
+                aliases[key] ?: chain.proceed()
+            }
         )
         val panel =
             DexSymbols.findClass(
@@ -133,23 +181,28 @@ class QuickPanelLegacyLayout(owner: QuickPanelHooks, loader: ClassLoader?) {
         )
             throw UnsupportedOperationException("Panel state contract")
         owner.add(
-            ModernHook.hookMethod(
-                render,
-                object : ModernHook.Callback() {
-                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                        try {
-                            val original = unwrap(p.args[3]!!)
-                            previewState = original
-                            if (!owner.needsLegacyRefresh()) return
-                            if (owner.legacy()) p.args[3] = wrap(original, loader)
-                            else p.args[3] = original
-                            p.args[12] = ComposeRecomposeFlags.panelStateChanged(p.args[12] as Int)
-                        } catch (error: Throwable) {
-                            owner.stopLegacy(error)
+            ModernHook.aroundMethod(render) { chain ->
+                val args = try {
+                    val supplied = chain.getArg(3)!!
+                    val original = unwrap(supplied)
+                    previewState = original
+                    if (!owner.needsLegacyRefresh()) null
+                    else {
+                        val state = if (owner.legacy()) wrap(original, loader) else original
+                        val flags = chain.getArg(12) as Int
+                        val changed = ComposeRecomposeFlags.panelStateChanged(flags)
+                        if (state === supplied && flags == changed) null
+                        else chain.args.toTypedArray().also {
+                            it[3] = state
+                            it[12] = changed
                         }
                     }
-                },
-            )
+                } catch (error: Throwable) {
+                    owner.stopLegacy(error)
+                    null
+                }
+                if (args == null) chain.proceed() else chain.proceed(args)
+            }
         )
         val root = QuickPanelLegacyLayout.named(panel, "QuickSettingTilePanel", 7)
         for (name in arrayOf<String>("BrightBarWithTile", "VolumeBarWithTile")) {
@@ -178,28 +231,18 @@ class QuickPanelLegacyLayout(owner: QuickPanelHooks, loader: ClassLoader?) {
         size: Boolean,
     ) {
         owner.add(
-            ModernHook.hookMethod(
-                scene.compatibleDeclaredMethod(name, String::class.java),
-                object : ModernHook.Callback() {
-                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                        if (!owner.legacy()) return
-                        val entry = aliases.get(p.args[0])
-                        if (entry == null) return
-                        try {
-                            p.setResult(
-                                if (size)
-                                    QuickPanelLegacyLayout.pack(
-                                        width.getInt(entry),
-                                        height.getInt(entry),
-                                    )
-                                else offset.getLong(entry)
-                            )
-                        } catch (error: Throwable) {
-                            owner.stopLegacy(error)
-                        }
-                    }
-                },
-            )
+            ModernHook.aroundMethod(scene.compatibleDeclaredMethod(name, String::class.java)) { chain ->
+                if (!owner.legacy()) return@aroundMethod chain.proceed()
+                val key = chain.getArg(0) as? String ?: return@aroundMethod chain.proceed()
+                val entry = aliases[key] ?: return@aroundMethod chain.proceed()
+                try {
+                    return@aroundMethod if (size) pack(width.getInt(entry), height.getInt(entry))
+                        else offset.getLong(entry)
+                } catch (error: Throwable) {
+                    owner.stopLegacy(error)
+                }
+                chain.proceed()
+            }
         )
     }
 
@@ -234,8 +277,7 @@ class QuickPanelLegacyLayout(owner: QuickPanelHooks, loader: ClassLoader?) {
 
     private inner class Presentation(source: Any) : StatePresentationHandler() {
         @JvmField val source: Any
-        private var lastSource: MutableList<*>? = null
-        private var lastResult: MutableList<*>? = null
+        private val cache = LegacyPresentationCache()
 
         init {
             this.source = source
@@ -245,12 +287,8 @@ class QuickPanelLegacyLayout(owner: QuickPanelHooks, loader: ClassLoader?) {
             val value = stateValue.invoke(source)
             if (!owner.legacy() || value !is MutableList<*>) return value
             return try {
-                if (editing(value)) return value
-                if (value === lastSource) return lastResult
-                val converted = present(value)
-                lastSource = value
-                lastResult = converted
-                converted
+                cache.read(value, DexSymbols.generation, { editFlow(value) },
+                    { JavaBoolean.TRUE == flowValue.invoke(it) }, { present(value) })
             } catch (error: Throwable) {
                 owner.stopLegacy(error)
                 value
@@ -259,18 +297,17 @@ class QuickPanelLegacyLayout(owner: QuickPanelHooks, loader: ClassLoader?) {
     }
 
     @Throws(Exception::class)
-    private fun editing(source: MutableList<*>): Boolean {
+    private fun editFlow(source: MutableList<*>): Any? {
         for (entry in source) {
             val tile = item.get(entry)
             val name: String? = type.invoke(tile) as String?
             if (name != "BrightBar" && name != "VolumeBar") continue
-            val vm = tile.javaClass.compatibleField("viewModel").get(tile)
-            val scene = vm.javaClass.compatibleField("sceneViewModel").get(vm)
-            val editor = scene.javaClass.compatibleField("$\$delegate_0").get(scene)
-            val flow = editor.javaClass.compatibleField("editMode").get(editor)
-            return JavaBoolean.TRUE == flowValue.invoke(flow)
+            val vm = viewModel.get(tile.javaClass).get(tile)
+            val scene = sceneViewModel.get(vm.javaClass).get(vm)
+            val editor = delegate.get(scene.javaClass).get(scene)
+            return editMode.get(editor.javaClass).get(editor)
         }
-        return false
+        return null
     }
 
     @Throws(Exception::class)
@@ -304,8 +341,8 @@ class QuickPanelLegacyLayout(owner: QuickPanelHooks, loader: ClassLoader?) {
             val key = QuickPanelLegacyLayout.Key(bar, button, pair!!.width, pair!!.height)
             var group = groups.get(key)
             if (group == null) {
-                val vm = bar.javaClass.compatibleField("viewModel").get(bar)
-                val category = bar.javaClass.getSuperclass().compatibleField("category").get(bar)
+                val vm = viewModel.get(bar.javaClass).get(bar)
+                val category = categoryField.get(bar.javaClass.superclass!!).get(bar)
                 val bright: Boolean = type.invoke(bar) == "BrightBar"
                 group =
                     if (bright)

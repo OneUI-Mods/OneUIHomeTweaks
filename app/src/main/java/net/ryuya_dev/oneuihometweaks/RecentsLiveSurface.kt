@@ -41,7 +41,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/* Session-owned live surface. Native card drawing supplies clipping and geometry. */
+/* セッションが所有するライブ表示に純正カードの形状と切り抜きを適用する。 */
 class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     private val unsupported: Runnable
     private val blur: RecentsLiveBlur
@@ -232,6 +232,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     }
 
     private val clear: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val clearPaintList = List.of<Paint?>(clear)
 
     init {
         this.unsupported = unsupported
@@ -380,46 +381,35 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
                 MutableList::class.java,
                 PointF::class.java,
             )
-        drawHook =
-            ModernHook.hookMethod(
-                draw,
-                object : ModernHook.Callback() {
-                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                        if (scene == null || p.thisObject !== scene || updating) return
-                        if (returningToApp) {
-                            // 拡大復帰中は appLeash が Recents の手前 (z=+1) で独自アニメ中。
-                            // 残留スプリングスクロールやフェードに伴う再描画で render() が実行され、
-                            // relativeLayer(appLeash, recentsLeash, -1) でブラーの奥へ押し戻される競合を防ぐ。
-                            runCatching {
-                                if (p.args[1] === paints.invoke(scene)) {
-                                    p.args[1] = List.of<Paint?>(clear)
-                                }
-                            }
-                            return
-                        }
-                        try {
-                            if (p.args[1] !== paints.invoke(scene)) return
-                            updating = true
-                            val result = render(p.args)
-                            if (result == RecentsLiveSurface.Draw.INVALID) {
-                                unsupported.run()
-                                return
-                            }
-                            if (result == RecentsLiveSurface.Draw.SNAPSHOT) return
-                            // The original path retains Samsung's rounded corners, tilt and
-                            // style-specific
-                            // clipping.
-                            // Clear through the Recents window to its owned live app underneath.
-                            p.args[1] = List.of<Paint?>(clear)
-                        } catch (error: Throwable) {
-                            HookEntry.log("RECENTS_LIVE_SURFACE_ERROR " + error)
-                            unsupported.run()
-                        } finally {
-                            updating = false
-                        }
+        drawHook = ModernHook.aroundMethod(draw) { chain ->
+            if (scene == null || chain.thisObject !== scene || updating)
+                return@aroundMethod chain.proceed()
+            val replace = if (returningToApp) {
+                // 拡大復帰中はアプリを手前に保ち、再描画でブラーの奥へ戻さない。
+                runCatching { chain.getArg(1) === paints.invoke(scene) }.getOrDefault(false)
+            } else {
+                try {
+                    if (chain.getArg(1) !== paints.invoke(scene)) false
+                    else {
+                        updating = true
+                        val result = render(chain)
+                        if (result == Draw.INVALID) unsupported.run()
+                        result == Draw.LIVE
                     }
-                },
-            )
+                } catch (error: Throwable) {
+                    HookEntry.log("RECENTS_LIVE_SURFACE_ERROR " + error)
+                    unsupported.run()
+                    false
+                } finally {
+                    updating = false
+                }
+            }
+            if (!replace) return@aroundMethod chain.proceed()
+            // 純正の角丸、傾き、切り抜きを維持し、下のライブ表示を透過させる。
+            val args = chain.args.toTypedArray()
+            args[1] = clearPaintList
+            chain.proceed(args)
+        }
     }
 
     @Throws(Exception::class)
@@ -535,8 +525,8 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
     }
 
     @Throws(Exception::class)
-    private fun render(args: Array<Any?>): RecentsLiveSurface.Draw? {
-        val values: MutableList<*>? = args[1] as MutableList<*>?
+    private fun render(chain: io.github.libxposed.api.XposedInterface.Chain): RecentsLiveSurface.Draw? {
+        val values: MutableList<*>? = chain.getArg(1) as MutableList<*>?
         val patternPrefix0 =
             !root!!.isAttachedToWindow() ||
                 !scene!!.isShown() ||
@@ -599,8 +589,8 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
         outputValues[Matrix.MTRANS_Y] = affine.ty.toFloat()
         outputValues[Matrix.MPERSP_2] = 1f
         output.setValues(outputValues)
-        val bounds: MutableList<*>? = args[2] as MutableList<*>?
-        val corners: MutableList<*>? = args[3] as MutableList<*>?
+        val bounds: MutableList<*>? = chain.getArg(2) as MutableList<*>?
+        val corners: MutableList<*>? = chain.getArg(3) as MutableList<*>?
         if (bounds!!.size != 1 || corners!!.size != 1) return RecentsLiveSurface.Draw.INVALID
         val boundRect = bounds.get(0) as? RectF ?: return RecentsLiveSurface.Draw.INVALID
         val rr = corners.get(0) as? FloatArray
@@ -623,7 +613,7 @@ class RecentsLiveSurface(loader: ClassLoader?, unsupported: Runnable) {
                 scene,
                 boundRect,
                 rr,
-                args[4],
+                chain.getArg(4),
                 tilt.invoke(scene),
             ) as? Path ?: return RecentsLiveSurface.Draw.INVALID
         if (!output.invert(inverseMatrix)) return RecentsLiveSurface.Draw.INVALID

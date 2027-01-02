@@ -51,7 +51,7 @@ import kotlin.math.round
 import org.json.JSONObject
 
 /*
- * BZI9-only layout stabilization. Never edits the layout database or restores guessed coordinates.
+ * BZI9 のレイアウト安定化。データベースは編集せず、推測した座標の復元もしない。
  */
 class HomeLayoutGuard {
     private val main: Handler = Handler(Looper.getMainLooper())
@@ -89,7 +89,7 @@ class HomeLayoutGuard {
         Collections.newSetFromMap<Activity?>(WeakHashMap<Activity?, Boolean?>())
     private val session: String? = UUID.randomUUID().toString()
     private val drain: Runnable = Runnable { this.flush() }
-    // Guarded by this: logging is idle until a record needs to be written.
+    // 書き込みが必要になるまで待機し、このインスタンスで同期する。
     private var flushScheduled = false
 
     fun start(application: Application?) {
@@ -228,7 +228,7 @@ class HomeLayoutGuard {
             val targets = listOf(updateBounds, layoutUpdate, sanitizer) + repositoryUpdates
             vm.compatibleDeclaredField("uiContext")
             vm.compatibleDeclaredMethod("isPreview")
-            // Resolve every repair contract before intercepting any behavior.
+            // フックを開始する前に補正に必要な契約をすべて確認する。
             hookBounds(updateBounds)
             hookLayoutUpdate()
             handles.addAll(
@@ -258,19 +258,19 @@ class HomeLayoutGuard {
                                 app!!.getClassLoader(),
                                 targets,
                             )
-                        record("callsites_ready", "count", count)
+                        if (logging) record("callsites_ready", "count", count)
                     } catch (error: Throwable) {
                         main.post(Runnable { disableRepair(error) })
                     }
                 },
             )
             installed = true
-            record("ready", "profile", "android17-bzi9", "version", BuildConfig.VERSION_NAME)
+            if (logging) record("ready", "profile", "android17-bzi9", "version", BuildConfig.VERSION_NAME)
         } catch (error: Throwable) {
             for (handle in handles) handle!!.unhook()
             handles.clear()
             stopped = true
-            record("unsupported", "error", error.toString())
+            if (logging) record("unsupported", "error", error.toString())
             ModernHook.log("HOME_LAYOUT_UNSUPPORTED " + error)
         }
     }
@@ -285,7 +285,7 @@ class HomeLayoutGuard {
                             val windowName =
                                 call(p.thisObject!!, "getName").toString()
                             if ((app!!.getPackageName() + ".Launcher") != windowName) {
-                                record("other_window", "name", windowName)
+                                if (logging) record("other_window", "name", windowName)
                                 return
                             }
                             nativeBounds = WeakReference<Any?>(p.thisObject)
@@ -311,7 +311,7 @@ class HomeLayoutGuard {
                                         )
                                 ) {
                                     p.args[1] = current.getWindowInsets()
-                                    record(
+                                    if (logging) record(
                                         "insets_replaced",
                                         "bounds",
                                         bounds,
@@ -321,11 +321,9 @@ class HomeLayoutGuard {
                                         HomeLayoutGuard.cutout(p.args[1] as WindowInsets?),
                                     )
                                 } else {
-                                    // Retain the last native geometry; deferred sanitation cannot
-                                    // persist this
-                                    // transition.
+                                    // 直前の純正の配置を維持し、遷移中の状態を保存させない。
                                     p.setResult(null)
-                                    record(
+                                    if (logging) record(
                                         "insets_rejected",
                                         "bounds",
                                         bounds,
@@ -343,7 +341,7 @@ class HomeLayoutGuard {
                             if (key != geometry) {
                                 geometry = key
                                 geometryChanged = SystemClock.uptimeMillis()
-                                record(
+                                if (logging) record(
                                     "window",
                                     "bounds",
                                     bounds,
@@ -426,7 +424,7 @@ class HomeLayoutGuard {
                             }
                             if (enabled && !stopped && !valid) {
                                 p.setResult(PointF(1f, 1f))
-                                record("sanitize_blocked", "reason", p.args[4], "size", p.args[2])
+                                if (logging) record("sanitize_blocked", "reason", p.args[4], "size", p.args[2])
                             }
                         } catch (error: Throwable) {
                             disableRepair(error)
@@ -434,7 +432,7 @@ class HomeLayoutGuard {
                     }
 
                     override fun afterHookedMethod(p: ModernHook.Param) {
-                        record(
+                        if (logging) record(
                             "sanitize_result",
                             "ratio",
                             p.getResult(),
@@ -462,7 +460,7 @@ class HomeLayoutGuard {
             val current = Point(call(vm, "getCellLayoutSize") as Point)
             if (started == 0L) {
                 started = SystemClock.uptimeMillis()
-                record("layout_deferred", "size", current)
+                if (logging) record("layout_deferred", "size", current)
             }
             candidate = current
             main.removeCallbacks(this)
@@ -475,7 +473,7 @@ class HomeLayoutGuard {
             try {
                 if (enabled && !stopped && (!launcherResumed || recentsResumed)) {
                     started = 0
-                    record(
+                    if (logging) record(
                         "layout_wait_home",
                         "homeResumed",
                         launcherResumed,
@@ -487,7 +485,7 @@ class HomeLayoutGuard {
                 val current = Point(call(vm, "getCellLayoutSize") as Point)
                 if (enabled && !stopped && !readyForReplay(vm, current)) {
                     if (SystemClock.uptimeMillis() - started >= HomeLayoutPolicy.MAX_WAIT_MS) {
-                        record(
+                        if (logging) record(
                             "layout_abandoned",
                             "size",
                             current,
@@ -513,7 +511,7 @@ class HomeLayoutGuard {
                 replaying = true
                 try {
                     traceLayout("OneUI DIY replay stock layout") { updateAll!!.invoke(vm) }
-                    record("layout_applied", "size", current)
+                    if (logging) record("layout_applied", "size", current)
                 } finally {
                     replaying = false
                 }
@@ -537,72 +535,63 @@ class HomeLayoutGuard {
 
     @Throws(ReflectiveOperationException::class)
     private fun installDiagnostics(vm: Class<*>?, loader: ClassLoader?) {
+        var downX = 0f
+        var downY = 0f
+        var downAt = 0L
+        var slopDensity = -1
+        var slop = 0f
         handles.add(
-            ModernHook.findAndHookMethod(
-                Activity::class.java,
-                "dispatchTouchEvent",
-                MotionEvent::class.java,
-                object : ModernHook.Callback() {
-                    private var downX: Float = 0f
-                    private var downY: Float = 0f
-                    private var downAt: Long = 0
-
-                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                        val activity: Activity? = p.thisObject as Activity?
-                        if (app!!.getPackageName() != activity!!.getPackageName()) return
-                        val event: MotionEvent? = p.args[0] as MotionEvent?
-                        if (event!!.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                            touchDown = true
-                            downX = event!!.getX()
-                            downY = event!!.getY()
-                            downAt = event!!.getEventTime()
-                        } else if (event!!.getActionMasked() == MotionEvent.ACTION_UP) {
-                            touchDown = false
-                            val dx: Float = event!!.getX() - downX
-                            val dy: Float = event!!.getY() - downY
-                            val slop =
-                                ViewConfiguration.get(activity).getScaledTouchSlop().toFloat()
-                            record(
-                                "home_input",
-                                "kind",
-                                if (hypot(dx, dy) <= slop) "tap" else "swipe_or_drag",
-                                "dx",
-                                Math.round(dx),
-                                "dy",
-                                Math.round(dy),
-                                "durationMs",
-                                event!!.getEventTime() - downAt,
-                            )
-                        } else if (event!!.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-                            touchDown = false
+            ModernHook.aroundMethod(
+                Activity::class.java.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java),
+            ) { chain ->
+                val event = chain.getArg(0) as MotionEvent
+                val action = event.actionMasked
+                if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_UP &&
+                    action != MotionEvent.ACTION_CANCEL
+                ) return@aroundMethod chain.proceed()
+                val activity = chain.thisObject as Activity
+                if (app!!.packageName != activity.packageName) return@aroundMethod chain.proceed()
+                // ログの有無にかかわらず、指を離すまではレイアウトの再適用を待つ。
+                touchDown = action == MotionEvent.ACTION_DOWN
+                if (logging) {
+                    if (touchDown) {
+                        downX = event.x
+                        downY = event.y
+                        downAt = event.eventTime
+                    } else if (action == MotionEvent.ACTION_UP) {
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        val density = activity.resources.configuration.densityDpi
+                        if (density != slopDensity) {
+                            slop = ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
+                            slopDensity = density
                         }
+                        record(
+                            "home_input",
+                            "kind", if (hypot(dx, dy) <= slop) "tap" else "swipe_or_drag",
+                            "dx", Math.round(dx),
+                            "dy", Math.round(dy),
+                            "durationMs", event.eventTime - downAt,
+                        )
                     }
-                },
-            ),
+                }
+                chain.proceed()
+            },
         )
         handles.add(
-            ModernHook.findAndHookMethod(
-                Activity::class.java,
-                "startActivityForResult",
-                Intent::class.java,
-                Int::class.javaPrimitiveType,
-                Bundle::class.java,
-                object : ModernHook.Callback() {
-                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                        val activity: Activity? = p.thisObject as Activity?
-                        if (app!!.getPackageName() != activity!!.getPackageName()) return
-                        val intent: Intent? = p.args[0] as Intent?
-                        if (intent != null)
-                            record(
-                                "launch",
-                                "component",
-                                intent.getComponent(),
-                                "action",
-                                intent.getAction(),
-                            )
-                    }
-                },
-            ),
+            ModernHook.aroundMethod(
+                Activity::class.java.getDeclaredMethod(
+                    "startActivityForResult", Intent::class.java, Int::class.javaPrimitiveType, Bundle::class.java,
+                ),
+            ) { chain ->
+                if (!logging) return@aroundMethod chain.proceed()
+                val activity = chain.thisObject as Activity
+                if (app!!.packageName == activity.packageName) {
+                    val intent = chain.getArg(0) as? Intent
+                    if (intent != null) record("launch", "component", intent.component, "action", intent.action)
+                }
+                chain.proceed()
+            },
         )
     }
 
@@ -611,12 +600,12 @@ class HomeLayoutGuard {
         val field = vm.javaClass.compatibleDeclaredField("freeGridRepository")
         field.setAccessible(true)
         val repository = field.get(vm)
-        for (item in call(vm, "getItems") as Iterable<*>) {
+        if (logging) for (item in call(vm, "getItems") as Iterable<*>) {
             val id = number(item!!, "getId")
             if (!previousItems.containsKey(id)) {
                 val state = snapshot(item)
                 previousItems.put(id, state)
-                record("item_baseline", "item", state)
+                if (logging) record("item_baseline", "item", state)
             }
         }
         if (!repositoryTypes.add(repository.javaClass)) return
@@ -631,7 +620,7 @@ class HomeLayoutGuard {
             handles.add(
                 ModernHook.aroundMethod(update) { chain ->
                     val duringReplay = Looper.myLooper() === main.looper && replaying
-                    val item = chain.args[0]
+                    val item = chain.getArg(0)
                     if (logging && item != null) {
                         if (duringReplay) traceLayout("OneUI DIY journal item update") { recordItemWrite(item) }
                         else recordItemWrite(item)
@@ -640,13 +629,13 @@ class HomeLayoutGuard {
                         if (duringReplay) traceLayout("OneUI DIY repository update") { chain.proceed() }
                         else chain.proceed()
                     } catch (error: Throwable) {
-                        record("item_write_failed", "error", "native exception")
+                        if (logging) record("item_write_failed", "error", "native exception")
                         throw error
                     }
                 },
             )
         }
-        record("repository_observed", "class", repository.javaClass.compatibleName())
+        if (logging) record("repository_observed", "class", repository.javaClass.compatibleName())
     }
 
     private fun recordItemWrite(item: Any) {
@@ -654,14 +643,13 @@ class HomeLayoutGuard {
             val id = number(item, "getId")
             val next = snapshot(item)
             val old = previousItems.put(id, next)
-            record("item_write", "before", old, "after", next, "caller", HomeLayoutGuard.stack())
+            if (logging) record("item_write", "before", old, "after", next, "caller", HomeLayoutGuard.stack())
         } catch (_: Throwable) {
-            record("item_write", "item", snapshot(item), "caller", HomeLayoutGuard.stack())
+            if (logging) record("item_write", "item", snapshot(item), "caller", HomeLayoutGuard.stack())
         }
     }
 
     private fun activity(activity: Activity, event: String?) {
-        val name = activity.javaClass.compatibleName()
         if ("resumed" == event) resumedActivities?.add(activity)
         else if ("paused" == event || "destroyed" == event) resumedActivities?.remove(activity)
         launcherResumed = false
@@ -683,7 +671,7 @@ class HomeLayoutGuard {
             }
         }
 
-        record(
+        if (logging) record(
             "activity",
             "phase",
             event,
@@ -698,7 +686,7 @@ class HomeLayoutGuard {
 
     private fun disableRepair(error: Throwable) {
         stopped = true
-        record("repair_disabled", "error", error.toString(), "caller", HomeLayoutGuard.stack())
+        if (logging) record("repair_disabled", "error", error.toString(), "caller", HomeLayoutGuard.stack())
         ModernHook.log("HOME_LAYOUT_DISABLED " + error)
     }
 
@@ -709,7 +697,7 @@ class HomeLayoutGuard {
             if (config == null) return
             enabled = config.getBoolean("protect", true)
             logging = config.getBoolean("logging", true)
-            record("config", "protect", enabled, "logging", logging)
+            if (logging) record("config", "protect", enabled, "logging", logging)
         } catch (error: Throwable) {
             ModernHook.log("HOME_LAYOUT_CONFIG " + error.javaClass.getSimpleName())
         }
@@ -741,7 +729,7 @@ class HomeLayoutGuard {
             journal.addLast(row.toString() + "\n")
             scheduleFlush()
         } catch (ignored: Throwable) {
-            /* Logging must never interrupt the launcher. */
+            /* 記録の失敗でホームの動作を妨げない。 */
         }
     }
 
@@ -749,7 +737,7 @@ class HomeLayoutGuard {
         val batch = StringBuilder()
         synchronized(this) {
             if (dropped > 0) {
-                record("records_dropped", "count", dropped)
+                if (logging) record("records_dropped", "count", dropped)
                 dropped = 0
             }
             while (!journal.isEmpty() && batch.length + journal.peekFirst()!!.length <= 44000) batch
@@ -768,7 +756,7 @@ class HomeLayoutGuard {
         }
     }
 
-    /** Caller holds this monitor; one bounded batch keeps the original two-second latency. */
+    /** 呼び出し元で同期し、従来の二秒の遅延を維持しながら一度の書き込み量を制限する。 */
     private fun scheduleFlush() {
         if (flushScheduled) return
         flushScheduled = io?.postDelayed(drain, 2000) == true
@@ -807,7 +795,7 @@ class HomeLayoutGuard {
     private fun nativeGeometryValid(context: Context): Boolean {
         val bounds = nativeBounds.get()
         if (bounds == null)
-            return true // Before the first observed bounds update, check measured layout too.
+            return true // 初回の境界更新を観測するまでは計測済みのレイアウトも確認する。
 
         val current: Rect? = call(bounds, "getBounds") as Rect?
         val safe: Rect? = call(bounds, "getCutout") as Rect?

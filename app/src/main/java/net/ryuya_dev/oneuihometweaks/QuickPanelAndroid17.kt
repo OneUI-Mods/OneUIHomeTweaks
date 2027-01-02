@@ -9,6 +9,7 @@ import net.ryuya_dev.oneuihometweaks.compat.compatibleField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleName
 import io.github.libxposed.api.XposedInterface.Chain
+import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.util.HashSet
 import java.util.WeakHashMap
@@ -16,9 +17,7 @@ import kotlin.jvm.JvmRecord
 import kotlin.jvm.JvmStatic
 import kotlin.math.log
 
-/*
- * BZI9 Compose contract. Changes immutable layout arguments, never snapshot state or final fields.
- */
+/* BZI9 の Compose ではレイアウト引数だけを変更し、状態と最終フィールドは保持する。 */
 class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickPanelHooks.Adapter {
     private val owner: QuickPanelHooks
     private var legacyLayout: QuickPanelLegacyLayout? = null
@@ -39,6 +38,16 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
     private val reportedNativeSizes = FloatArray(4) { Float.NaN }
     private var legacySliderDimension = 0
     private val nativeButtonModifiers: MutableMap<Any?, Any?> = WeakHashMap<Any?, Any?>()
+    private class CombinedModifier(
+        native: Any?,
+        val percent: Int,
+        combined: Any?,
+    ) {
+        val nativeRef = WeakReference(native)
+        val combinedRef = WeakReference(combined)
+    }
+
+    private val combinedModifiers = arrayOfNulls<CombinedModifier>(2)
     private val requiredWidth: Method
     private val requiredHeight: Method
     private val then: Method
@@ -120,7 +129,7 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
                 ModernHook.Around { chain: Chain? ->
                     val call = checkNotNull(chain)
                     if (!owner.needsRefresh()) return@Around call.proceed()
-                    val kind = buttonIndex(spec.get(call.args[2]))
+                    val kind = buttonIndex(spec.get(call.getArg(2)))
                     val previous = buttonKind.get()
                     try {
                         if (kind < 0 || !owner.needsSizeRefresh(kind)) {
@@ -128,8 +137,10 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
                             return@Around call.proceed()
                         }
                         buttonKind.set(kind)
+                        val flags = call.getArg(4) as Int
+                        if (flags and 1 != 0) return@Around call.proceed()
                         val args = call.args.toTypedArray()
-                        args[4] = args[4] as Int or 1
+                        args[4] = flags or 1
                         return@Around call.proceed(args)
                     } finally {
                         QuickPanelAndroid17.restore<Int?>(buttonKind, previous)
@@ -159,14 +170,18 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
                 ModernHook.Around { chain: Chain? ->
                     val call = checkNotNull(chain)
                     if (!owner.needsRefresh()) return@Around call.proceed()
-                    val kind = buttonIndex(spec.get(call.args[2]))
+                    val kind = buttonIndex(spec.get(call.getArg(2)))
                     if (kind < 0 || !owner.needsSizeRefresh(kind)) return@Around call.proceed()
-                    val args = call.args.toTypedArray()
-                    args[6] = args[6] as Int or 1
-                    val supplied = args[1]
+                    val supplied = call.getArg(1)
+                    val flags = call.getArg(6) as Int
                     val nativeModifier =
-                        if ((args[7] as Int and 1) != 0) emptyModifier
+                        if ((call.getArg(7) as Int and 1) != 0) emptyModifier
                         else nativeButtonModifiers.getOrDefault(supplied, supplied)
+                    val percent = owner.size(kind)
+                    if (percent == 100 && nativeModifier === supplied && flags and 1 != 0)
+                        return@Around call.proceed()
+                    val args = call.args.toTypedArray()
+                    args[6] = flags or 1
                     if (nativeModifier !== supplied) {
                         args[1] = nativeModifier
                         args[6] = ComposeRecomposeFlags.tileModifierChanged(
@@ -174,7 +189,6 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
                         )
                         args[7] = args[7] as Int and 1.inv()
                     }
-                    val percent = owner.size(kind)
                     if (percent != 100) {
                         val index = kind - 2
                         if (scalePercentages[index] != percent) {
@@ -182,8 +196,13 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
                             scalePrefixes[index] = scale.invoke(null, emptyModifier, ratio, ratio)
                             scalePercentages[index] = percent
                         }
-                        val scaled = scalePrefixes[index]
-                        args[1] = then.invoke(scaled, nativeModifier)
+                        val cached = combinedModifiers[index]
+                        val combined = if (cached != null && cached.percent == percent &&
+                            cached.nativeRef.get() === nativeModifier
+                        ) cached.combinedRef.get() else null
+                        args[1] = combined ?: then.invoke(scalePrefixes[index], nativeModifier).also {
+                            combinedModifiers[index] = CombinedModifier(nativeModifier, percent, it)
+                        }
                         nativeButtonModifiers[args[1]] = nativeModifier
                         args[6] = ComposeRecomposeFlags.tileModifierChanged(
                             args[6] as Int, (args[7] as Int and 1) != 0,
@@ -208,28 +227,24 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
                 throw UnsupportedOperationException("Grid caller")
         }
         owner.add(
-            ModernHook.hookMethod(
-                size,
-                object : ModernHook.Callback() {
-                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                        val kind = buttonKind.get()
-                        if (kind == null || owner.size(kind) == 100) return
-                        val nativeDp: Float = p.args[1] as Float
-                        if (!java.lang.Float.isFinite(nativeDp) || nativeDp <= 0) return
-                        val target: Float =
-                            if (owner.legacy())
-                                QuickPanelPolicy.legacyDimension(nativeDp, owner.size(kind))
-                            else QuickPanelPolicy.dimension(nativeDp, owner.size(kind))
-                        try {
-                            val sized = requiredSize.invoke(null, emptyModifier, target)
-                            p.setResult(then.invoke(sized, p.args[0]))
-                            evidence(kind, nativeDp, target)
-                        } catch (error: Throwable) {
-                            owner.stopLegacy(error)
-                        }
-                    }
-                },
-            )
+            ModernHook.aroundMethod(size) { chain ->
+                val kind = buttonKind.get() ?: return@aroundMethod chain.proceed()
+                val percent = owner.size(kind)
+                if (percent == 100) return@aroundMethod chain.proceed()
+                val nativeDp = chain.getArg(1) as Float
+                if (!nativeDp.isFinite() || nativeDp <= 0) return@aroundMethod chain.proceed()
+                try {
+                    val target = if (owner.legacy()) QuickPanelPolicy.legacyDimension(nativeDp, percent)
+                        else QuickPanelPolicy.dimension(nativeDp, percent)
+                    val sized = requiredSize.invoke(null, emptyModifier, target)
+                    val combined = then.invoke(sized, chain.getArg(0))
+                    evidence(kind, nativeDp, target)
+                    return@aroundMethod combined
+                } catch (error: Throwable) {
+                    owner.stopLegacy(error)
+                }
+                chain.proceed()
+            }
         )
         val dex = OneUiSyntheticsDexResolvers.resolveQuickPanelA17()
         for (caller in
@@ -298,11 +313,10 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
                         val previewKind = previewScopes[scope]
                         if (previewKind != null) kind = previewKind
                         if (kind >= 0 && owner.needsSizeRefresh(kind)) {
-                            val args = call.args.toTypedArray()
                             var dp: Float =
                                 (if (verticalField.get(receiver) as Boolean) maxWidth
                                     else maxHeight)
-                                    .invoke(args[0]) as Float
+                                    .invoke(call.getArg(0)) as Float
                             val grouped = owner.legacy() && groupedScopes.containsKey(scope)
                             if (grouped) {
                                 val context: Context? =
@@ -322,7 +336,10 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
                                         resources.getDisplayMetrics().density
                             }
                             barFrame.set(QuickPanelAndroid17.BarFrame(kind, dp, grouped))
-                            args[2] = args[2] as Int or 1
+                            val flags = call.getArg(2) as Int
+                            if (flags and 1 != 0) return@Around call.proceed()
+                            val args = call.args.toTypedArray()
+                            args[2] = flags or 1
                             return@Around call.proceed(args)
                         }
                         if (previous != null) barFrame.remove()
@@ -355,60 +372,38 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
         )
             throw UnsupportedOperationException("Bar contract")
         owner.add(
-            ModernHook.hookMethod(
-                bar,
-                object : ModernHook.Callback() {
-                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                        val frame = barFrame.get()
-                        if (frame == null || (owner.size(frame.kind) == 100 && !frame.grouped))
-                            return
-                        val kind = frame.kind
-                        try {
-                            val nativeDp = frame.nativeDp
-                            if (!java.lang.Float.isFinite(nativeDp) || nativeDp <= 0) return
-                            if (evidence.add("geometry:" + kind))
-                                HookEntry.log(
-                                    ("QUICK_PANEL_GEOMETRY kind=" +
-                                        kind +
-                                        " size=" +
-                                        p.args[2] +
-                                        " dp=" +
-                                        nativeDp +
-                                        " vertical=" +
-                                        p.args[4])
-                                )
-                            val targetDp: Float =
-                                if (frame.grouped)
-                                    QuickPanelPolicy.legacyDimension(nativeDp, owner.size(kind))
-                                else QuickPanelPolicy.dimension(nativeDp, owner.size(kind))
-                            val vertical: Boolean = p.args[4] as Boolean
-                            var next =
-                                (if (vertical) requiredWidth else requiredHeight).invoke(
-                                    null,
-                                    emptyModifier,
-                                    targetDp,
-                                )
-                            next = then.invoke(next, p.args[0])
-                            val packed =
-                                QuickPanelPolicy.thickness(
-                                    p.args[2] as Long,
-                                    vertical,
-                                    targetDp / nativeDp,
-                                )
-                            p.args[0] = next
-                            p.args[2] = packed
-                            p.args[3] = targetDp
-                            evidence(kind, nativeDp, targetDp)
-                        } catch (error: Throwable) {
-                            owner.fail(error)
-                        }
+            ModernHook.aroundMethod(bar) { chain ->
+                val frame = barFrame.get() ?: return@aroundMethod chain.proceed()
+                val kind = frame.kind
+                val percent = owner.size(kind)
+                if (percent == 100 && !frame.grouped) return@aroundMethod chain.proceed()
+                val nativeDp = frame.nativeDp
+                if (!nativeDp.isFinite() || nativeDp <= 0) return@aroundMethod chain.proceed()
+                val args = try {
+                    val size = chain.getArg(2) as Long
+                    val vertical = chain.getArg(4) as Boolean
+                    if (evidence.add("geometry:$kind"))
+                        HookEntry.log("QUICK_PANEL_GEOMETRY kind=$kind size=$size dp=$nativeDp vertical=$vertical")
+                    val targetDp = if (frame.grouped) QuickPanelPolicy.legacyDimension(nativeDp, percent)
+                        else QuickPanelPolicy.dimension(nativeDp, percent)
+                    val required = if (vertical) requiredWidth else requiredHeight
+                    val next = then.invoke(required.invoke(null, emptyModifier, targetDp), chain.getArg(0))
+                    val packed = QuickPanelPolicy.thickness(size, vertical, targetDp / nativeDp)
+                    evidence(kind, nativeDp, targetDp)
+                    chain.args.toTypedArray().also {
+                        it[0] = next
+                        it[2] = packed
+                        it[3] = targetDp
                     }
-                },
-            )
+                } catch (error: Throwable) {
+                    owner.fail(error)
+                    null
+                }
+                if (args == null) chain.proceed() else chain.proceed(args)
+            }
         )
         if (!ModernHook.deoptimize(invoke)) throw UnsupportedOperationException("Bar call site")
-        // Reopening the panel recomposes each native item; changed sizes must reach the inner
-        // content.
+        // 再度開いたときは内側のコンテンツにも寸法変更を伝える。
         for (name in
             arrayOf<String>("BrightBar", "VolumeBar", "BrightBarWithTile", "VolumeBarWithTile")) {
             val root =
@@ -420,16 +415,15 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
             val kind = if (name.startsWith("Bright")) 0 else 1
             val grouped = name.endsWith("WithTile")
             owner.add(
-                ModernHook.hookMethod(
-                    root!!,
-                    object : ModernHook.Callback() {
-                        override fun beforeHookedMethod(p: ModernHook.Param) {
-                            if (grouped && owner.legacy())
-                                groupedScopes.put(p.args[0], true)
-                            if (owner.needsSizeRefresh(kind)) p.args[4] = p.args[4] as Int or 1
-                        }
-                    },
-                )
+                ModernHook.aroundMethod(root!!) { chain ->
+                    if (grouped && owner.legacy()) groupedScopes[chain.getArg(0)] = true
+                    if (!owner.needsSizeRefresh(kind)) return@aroundMethod chain.proceed()
+                    val flags = chain.getArg(4) as Int
+                    if (flags and 1 != 0) return@aroundMethod chain.proceed()
+                    val args = chain.args.toTypedArray()
+                    args[4] = flags or 1
+                    chain.proceed(args)
+                }
             )
         }
     }
@@ -443,12 +437,14 @@ class QuickPanelAndroid17(owner: QuickPanelHooks, loader: ClassLoader?) : QuickP
     }
 
     override fun refresh() {
-        /* Native presenting state remeasures on the next panel opening. */
+        // 次回パネルを開いた時に純正処理で再計測する。
     }
 
     override fun close() {
         barFrame.remove()
         buttonKind.remove()
+        combinedModifiers.fill(null)
+        nativeButtonModifiers.clear()
     }
 
     companion object {

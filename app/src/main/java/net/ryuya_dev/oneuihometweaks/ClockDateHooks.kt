@@ -4,7 +4,6 @@ import android.content.Context
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import android.text.SpannableStringBuilder
 import android.view.View
@@ -18,13 +17,14 @@ import java.util.WeakHashMap
 import kotlin.concurrent.Volatile
 import kotlin.jvm.JvmStatic
 
-/* Reorders only the date that the native status-bar clock already chose to display. */
+/* 純正のステータスバー時計が表示すると決めた日付だけを並び替える。 */
 class ClockDateHooks {
     private val main: Handler = Handler(Looper.getMainLooper())
     private val clocks: MutableMap<TextView?, Boolean?> = WeakHashMap<TextView?, Boolean?>()
     private val hooks: MutableList<ModernHook.Handle?> = ArrayList<ModernHook.Handle?>()
     private var context: Context? = null
-    private var worker: Handler? = null
+    private val worker = BackgroundExecutors.serial("OneUiClockDateConfig")
+    private var stopObserving: (() -> Unit)? = null
     private var notifyTime: Method? = null
     private var dateText: Method? = null
     private var lastSound: Field? = null
@@ -94,24 +94,31 @@ class ClockDateHooks {
                     },
                 )
             )
-            val thread = HandlerThread("OneUiClockDateConfig")
-            thread.start()
-            worker = Handler(thread.getLooper())
-            val observer = object : ContentObserver(worker) {
-                override fun onChange(self: Boolean, uri: Uri?) = readConfig()
+            fun requestRead() {
+                if (!failed) runCatching { worker.execute { readConfig() } }
+            }
+            val observer = object : ContentObserver(main) {
+                override fun onChange(self: Boolean, uri: Uri?) = requestRead()
+            }
+            stopObserving = {
+                runCatching { app.contentResolver.unregisterContentObserver(observer) }
             }
             ModernHook.onGenerationRetired {
                 failed = true
                 enabled = false
-                runCatching { app.contentResolver.unregisterContentObserver(observer) }
-                worker?.removeCallbacksAndMessages(null)
-                thread.quitSafely()
+                worker.shutdown()
+                stopObserving?.invoke()
                 for (view in clocks.snapshotKeys()) if (view != null) refreshClock(view, restoring = true)
             }
             ModernHook.afterGenerationActivation {
-                for (view in SystemUiLiveObjects.snapshot("clock")) if (view is TextView) track(view)
-                app.contentResolver.registerContentObserver(ConfigProvider.URI!!, false, observer)
-                worker?.post { readConfig() }
+                if (failed) return@afterGenerationActivation
+                try {
+                    for (view in SystemUiLiveObjects.snapshot("clock")) if (view is TextView) track(view)
+                    app.contentResolver.registerContentObserver(ConfigProvider.URI!!, false, observer)
+                    requestRead()
+                } catch (error: Throwable) {
+                    disable(error)
+                }
             }
             HookEntry.log("CLOCK_DATE_READY native notifyTimeChanged + getDateText")
         } catch (error: Throwable) {
@@ -135,8 +142,7 @@ class ClockDateHooks {
                         Runnable {
                             if (failed) return@Runnable
                             enabled = on
-                            lastReport = "" // Configuration notifications also request a fresh hook
-                            // response.
+                            lastReport = "" // 設定通知のたびにフックの状態を報告する。
                             report(
                                 if (on) "ACTIVE" else "OFF",
                                 if (on) "Clock date ready" else "Native clock order",
@@ -189,8 +195,7 @@ class ClockDateHooks {
         val original = view.getText()
         val parts = ClockDateOrder.parts(original.toString(), time, spoken, date)
         if (parts == null) {
-            // Date OFF produces time only: do not manufacture a date or override QuickStar
-            // settings.
+            // 日付が非表示の時は時刻だけを維持し、QuickStar の設定を尊重する。
             val hidden: Boolean = original.toString() == time || original.toString() == spoken
             report(
                 if (hidden) "ACTIVE" else "UNSUPPORTED",
@@ -213,6 +218,8 @@ class ClockDateHooks {
         if (failed) return
         failed = true
         enabled = false
+        worker.shutdown()
+        stopObserving?.invoke()
         for (hook in hooks) try {
             hook!!.unhook()
         } catch (ignored: Throwable) {}

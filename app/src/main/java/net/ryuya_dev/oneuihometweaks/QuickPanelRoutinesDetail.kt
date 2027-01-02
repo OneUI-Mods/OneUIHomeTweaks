@@ -5,7 +5,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PatternMatcher
@@ -14,15 +13,15 @@ import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
+import java.util.concurrent.ThreadPoolExecutor
 
 /**
- * The BZI9 tile compositor asks whether the Routines tile has a detail view while assigning
- * an accessibility action label. Its adapter lookup builds a remote view just to test for null.
- * Routines 5.1.02.9 always supplies either a populated view or its empty-state view.
+ * BZI9 のタイル合成時、操作ラベルの決定に詳細ビューの有無を問い合わせる。
+ * ルーチンは空状態でもビューを返すので、初回の確認後は同じ接続での再生成を避ける。
  */
 internal class QuickPanelRoutinesDetail(
     private val app: Context,
-    private val worker: Handler,
+    private val worker: ThreadPoolExecutor,
     loader: ClassLoader?,
 ) {
     private data class Gate(val enabled: Boolean, val generation: Long)
@@ -38,12 +37,12 @@ internal class QuickPanelRoutinesDetail(
     private val available = WeakHashMap<Any, DetailAvailability>()
     private val handles = mutableListOf<ModernHook.Handle>()
     @Volatile private var retired = false
-    private var enabledByConfig = false // Quick Panel worker only.
-    private var reportedHit = false // SystemUI main thread only.
+    private var enabledByConfig = false // クイックパネルのワーカー専用。
+    private var reportedHit = false // SystemUI のメインスレッド専用。
 
     private val packageChanges = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            refreshGate()
+            runCatching { worker.execute { refreshGate() } }
         }
     }
 
@@ -71,7 +70,7 @@ internal class QuickPanelRoutinesDetail(
         try {
             handles += ModernHook.aroundMethod(tileComposable) { chain ->
                 if (!gate.enabled || Looper.myLooper() !== mainLooper) return@aroundMethod chain.proceed()
-                val tile = underlyingTile.get(chain.args[2])
+                val tile = underlyingTile.get(chain.getArg(2))
                 if (!customTile.isInstance(tile) || component.get(tile) != ROUTINES_TILE) {
                     return@aroundMethod chain.proceed()
                 }
@@ -106,8 +105,7 @@ internal class QuickPanelRoutinesDetail(
                     return@aroundMethod adapter
                 }
 
-                // Keep the first native probe, including the service's one-time start event.
-                // Detail creation and clicks run outside this composition scope.
+                // サービス開始を含む初回の純正処理を残す。詳細の生成やクリックは合成の対象外。
                 val result = chain.proceed()
                 if (result === adapter && asBinder.invoke(manager) === binder &&
                     binder.isBinderAlive && gate == policy
@@ -126,7 +124,12 @@ internal class QuickPanelRoutinesDetail(
                 addDataSchemeSpecificPart(ROUTINES_TILE.packageName, PatternMatcher.PATTERN_LITERAL)
             }
             ModernHook.afterGenerationActivation {
-                if (!retired) app.registerReceiver(packageChanges, filter, null, worker, Context.RECEIVER_EXPORTED)
+                if (!retired) try {
+                    app.registerReceiver(packageChanges, filter, null, null, Context.RECEIVER_EXPORTED)
+                } catch (error: RuntimeException) {
+                    close()
+                    HookEntry.log("QUICK_PANEL_ROUTINES_DETAIL_UNAVAILABLE $error")
+                }
             }
         } catch (error: Exception) {
             handles.forEach { it.unhook() }

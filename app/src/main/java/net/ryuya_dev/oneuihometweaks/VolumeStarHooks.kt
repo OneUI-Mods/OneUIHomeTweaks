@@ -17,12 +17,35 @@ import java.lang.reflect.Method
 import java.util.ArrayList
 import java.util.Arrays
 import java.util.HashSet
-import java.util.Map
 import java.util.function.Supplier
 import kotlin.concurrent.Volatile
 import kotlin.jvm.JvmStatic
 import kotlin.math.log
 import kotlin.math.max
+
+/** 元の設定のコピーとアセットの同一性を検証し、テーマ別に一件ずつ保持する。 */
+internal class VolumeThemeCache<C : Any, T : Any> {
+    private class Entry<C, T>(val assets: Any, val configuration: C, val value: T)
+
+    @Volatile private var light: Entry<C, T>? = null
+    @Volatile private var dark: Entry<C, T>? = null
+
+    fun get(mode: Int, assets: Any, configuration: C): T? {
+        val entry = if (mode == 1) light else if (mode == 2) dark else null
+        return if (entry != null && entry.assets === assets && entry.configuration == configuration)
+            entry.value else null
+    }
+
+    fun clear() {
+        light = null
+        dark = null
+    }
+
+    fun put(mode: Int, assets: Any, configuration: C, value: T) {
+        val entry = Entry(assets, configuration, value)
+        if (mode == 1) light = entry else if (mode == 2) dark = entry
+    }
+}
 
 /* SystemUI 内で動的に読み込まれる Sound Assistant のパネルだけを扱う。 */
 class VolumeStarHooks(private val onReady: () -> Unit) {
@@ -37,6 +60,7 @@ class VolumeStarHooks(private val onReady: () -> Unit) {
     private var hostContext: Context? = null
     @Volatile private var plugin: WeakReference<Any?> = WeakReference<Any?>(null)
     @Volatile private var reconfigure: Method? = null
+    @Volatile private var themes: VolumeThemeCache<Configuration, Context>? = null
     private var lastColor: String = ""
     private var lastBlur: String = ""
 
@@ -90,9 +114,11 @@ class VolumeStarHooks(private val onReady: () -> Unit) {
 
     @Synchronized
     private fun bindPlugin(ctx: Context, loader: ClassLoader) {
+        themes?.clear()
         if (loader === pluginLoader) return
         // SystemUI の再起動なしにプラグインが入れ替わる場合がある。
         pluginLoader = loader
+        themes = null
         installed.forEach { it?.unhook() }
         installed.clear()
         plugin = WeakReference(null)
@@ -211,20 +237,13 @@ class VolumeStarHooks(private val onReady: () -> Unit) {
         ) {
             "VolumeStar color keys changed"
         }
-        for (name in VolumeStarHooks.COLORS!!.values) check(
-            ctx.getResources().getIdentifier(name, "color", VolumeStarHooks.PACKAGE) != 0
-        ) {
-            "VolumeStar resource missing: " + name
+        val colorIds = (COLORS.values + listOf(ON_PRIMARY_LIGHT, ON_PRIMARY_DARK)).associateWith { name ->
+            ctx.resources.getIdentifier(name, "color", PACKAGE).also {
+                check(it != 0) { "VolumeStar resource missing: $name" }
+            }
         }
-        for (name in
-            java.util.List.of<String?>(
-                "volume_star_on_primary_color_black",
-                "volume_star_on_primary_color_white",
-            )) check(
-            ctx.getResources().getIdentifier(name, "color", VolumeStarHooks.PACKAGE) != 0
-        ) {
-            "VolumeStar foreground missing"
-        }
+        val cache = VolumeThemeCache<Configuration, Context>()
+        themes = cache
 
         // カバー画面を除き、難読化されたものを含む実際の呼び出し元の最適化を解除する。
         var barConstructor: Constructor<*>? = null
@@ -258,43 +277,38 @@ class VolumeStarHooks(private val onReady: () -> Unit) {
                 )
             )
         installed.add(
-            ModernHook.hookMethod(
-                color,
-                object : ModernHook.Callback() {
-                    override fun afterHookedMethod(p: ModernHook.Param) {
-                        if (failed || mode == 0 || p.hasThrowable()) return
-                        try {
-                            val key = (p.args[0] as Enum<*>).name
-                            val name: String? =
-                                if (key == "ON_PRIMARY")
-                                    (if (mode == 1) "volume_star_on_primary_color_black"
-                                    else "volume_star_on_primary_color_white")
-                                else VolumeStarHooks.COLORS!!.get(key)
-                            if (name == null)
-                                return // 警告など対象外の色は標準動作を維持する。
-
-                            val cfg = Configuration(ctx.getResources().getConfiguration())
-                            cfg.uiMode =
-                                ((cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
-                                    (if (mode == 1) Configuration.UI_MODE_NIGHT_NO
-                                    else Configuration.UI_MODE_NIGHT_YES))
-                            val themed = ctx.createConfigurationContext(cfg)
-                            val id =
-                                themed
-                                    .getResources()
-                                    .getIdentifier(name, "color", VolumeStarHooks.PACKAGE)
-                            p.setResult(themed.getColor(id))
-                            val report: String = "VOLUMESTAR_COLOR mode=" + mode
-                            if (report != lastColor) {
-                                lastColor = report
-                                HookEntry.log(report)
-                            }
-                        } catch (t: Throwable) {
-                            fail(t, loader)
-                        }
+            ModernHook.aroundMethod(color) { chain ->
+                val selected = mode
+                if (failed || selected == 0 || themes !== cache) return@aroundMethod chain.proceed()
+                val result = chain.proceed()
+                if (failed || themes !== cache || mode != selected) return@aroundMethod result
+                try {
+                    val key = (chain.getArg(0) as Enum<*>).name
+                    val name = if (key == "ON_PRIMARY") {
+                        if (selected == 1) ON_PRIMARY_LIGHT else ON_PRIMARY_DARK
+                    } else COLORS[key] ?: return@aroundMethod result
+                    val resources = ctx.resources
+                    val assets = resources.assets
+                    val configuration = resources.configuration
+                    val themed = cache.get(selected, assets, configuration) ?: run {
+                        val original = Configuration(configuration)
+                        val cfg = Configuration(original)
+                        cfg.uiMode = (cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                            (if (selected == 1) Configuration.UI_MODE_NIGHT_NO else Configuration.UI_MODE_NIGHT_YES)
+                        ctx.createConfigurationContext(cfg).also { cache.put(selected, assets, original, it) }
                     }
-                },
-            )
+                    val replacement = themed.getColor(colorIds.getValue(name))
+                    val report = "VOLUMESTAR_COLOR mode=$selected"
+                    if (report != lastColor) {
+                        lastColor = report
+                        HookEntry.log(report)
+                    }
+                    replacement
+                } catch (t: Throwable) {
+                    fail(t, loader)
+                    result
+                }
+            }
         )
         for (descriptor in blurTypes) {
             val type = VolumeStarHooks.actual(descriptor!!, loader)
@@ -387,6 +401,8 @@ class VolumeStarHooks(private val onReady: () -> Unit) {
         val detail = "VolumeStar: ${cause.javaClass.simpleName}" +
             (cause.message?.let { ": $it" } ?: "")
         failureDetail = detail
+        themes?.clear()
+        themes = null
         val failedLoader = pluginLoader
         for (hook in installed) hook!!.unhook()
         installed.clear()
@@ -409,17 +425,14 @@ class VolumeStarHooks(private val onReady: () -> Unit) {
 
     companion object {
         private const val PACKAGE: String = "com.samsung.android.soundassistant"
-        private val COLORS: MutableMap<String?, String?>? =
-            Map.of<String?, String?>(
-                "PRIMARY",
-                "volume_star_primary_color",
-                "SECONDARY",
-                "volume_star_secondary_color",
-                "BACKGROUND",
-                "volume_star_background_color",
-                "ON_BACKGROUND",
-                "volume_star_on_background_color",
-            )
+        private const val ON_PRIMARY_LIGHT = "volume_star_on_primary_color_black"
+        private const val ON_PRIMARY_DARK = "volume_star_on_primary_color_white"
+        private val COLORS = mapOf(
+            "PRIMARY" to "volume_star_primary_color",
+            "SECONDARY" to "volume_star_secondary_color",
+            "BACKGROUND" to "volume_star_background_color",
+            "ON_BACKGROUND" to "volume_star_on_background_color",
+        )
 
         @JvmStatic
         @Throws(ClassNotFoundException::class)

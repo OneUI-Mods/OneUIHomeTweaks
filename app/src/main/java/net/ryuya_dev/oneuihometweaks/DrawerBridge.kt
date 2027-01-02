@@ -12,9 +12,11 @@ import java.lang.reflect.Method
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.jvm.JvmField
-import kotlin.math.log
 
-/* Optional drawer-only custom label override using Samsung's own icon API. */
+internal fun needsDrawerColor(wantsOverride: Boolean, applied: Int?): Boolean =
+    wantsOverride || applied != null
+
+/* アプリ一覧のラベルだけを純正の色設定 API で変更する。 */
 class DrawerBridge {
     private var mode: Int = ColorPolicy.OFF
     private var active: Boolean = false
@@ -31,23 +33,16 @@ class DrawerBridge {
             DexSymbols.findClass("com.honeyspace.sdk.source.entity.ItemStyle", false, loader)
         setColor = icon.compatibleMethod("setCustomLabelColor", Int::class.javaObjectType)
         getColor = icon.compatibleMethod("getCustomLabelColor")
-        ModernHook.hookAllConstructors(
-            icon,
-            object : ModernHook.Callback() {
-                override fun afterHookedMethod(p: ModernHook.Param) {
-                    if (p.hasThrowable()) return
-                    watch(p.thisObject as View)
-                }
-            },
-        )
-        ModernHook.hookMethod(
-            icon.compatibleMethod("setItemStyle", style),
-            object : ModernHook.Callback() {
-                override fun afterHookedMethod(p: ModernHook.Param) {
-                    if (!p.hasThrowable()) apply(p.thisObject as View)
-                }
-            },
-        )
+        ModernHook.aroundAllConstructors(icon) { chain ->
+            val result = chain.proceed()
+            watch(chain.thisObject as View)
+            result
+        }
+        ModernHook.aroundMethod(icon.compatibleMethod("setItemStyle", style)) { chain ->
+            val result = chain.proceed()
+            apply(chain.thisObject as View)
+            result
+        }
         HookEntry.log("DRAWER_HOOK_READY native custom-label API")
     }
 
@@ -111,11 +106,12 @@ class DrawerBridge {
                 watch(view)
                 saved = requireNotNull(views[view])
             }
-            var desired: Int? = null
-            if (active && drawer(view)) {
-                if (mode == ColorPolicy.BLACK) desired = Color.BLACK
-                else if (mode == ColorPolicy.WHITE) desired = Color.WHITE
-            }
+            val wantsOverride = active && (mode == ColorPolicy.BLACK || mode == ColorPolicy.WHITE)
+            if (!needsDrawerColor(wantsOverride, saved.applied)) return
+            val desired = if (wantsOverride && drawer(view)) {
+                if (mode == ColorPolicy.BLACK) Color.BLACK else Color.WHITE
+            } else null
+            if (desired == null && saved.applied == null) return
             val current: Int? = getColor!!.invoke(view) as Int?
             if (desired != null) {
                 if (saved.applied == null || current != saved.applied) saved.original = current

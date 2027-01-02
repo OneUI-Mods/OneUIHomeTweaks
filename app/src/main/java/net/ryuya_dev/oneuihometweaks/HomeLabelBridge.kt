@@ -27,6 +27,7 @@ import android.os.Trace
 import android.view.View
 import android.view.View.OnAttachStateChangeListener
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.ViewTreeObserver.OnGlobalLayoutListener
 import android.view.ViewTreeObserver.OnScrollChangedListener
 import android.view.ViewTreeObserver.OnWindowFocusChangeListener
@@ -51,14 +52,17 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
 
-/* Samples only the live wallpaper layer, then applies contrast separately to each home label. */
+/* ライブ壁紙のレイヤーだけを取得し、ホームのラベルごとに明暗を調整する。 */
 class HomeLabelBridge {
     private val main: Handler = Handler(Looper.getMainLooper())
     private val saved: MutableMap<TextView?, HomeLabelBridge.Saved?> =
         WeakHashMap<TextView?, HomeLabelBridge.Saved?>()
     private var home: WeakReference<Activity?> = WeakReference<Activity?>(null)
-    private var worker: Handler? = null
-    private var captureThread: HandlerThread? = null
+    private var background: Handler? = null
+    private var captureSession: CaptureSession? = null
+    private var attachedDecor = WeakReference<View>(null)
+    private var attachedTree = WeakReference<ViewTreeObserver>(null)
+    private var capturesInFlight = 0
     private var iconClass: Class<*>? = null
     private var finderClass: Class<*>? = null
     private var getColor: Method? = null
@@ -73,16 +77,26 @@ class HomeLabelBridge {
     private var retryWhenIdle = false
     private var lastSampleRequestedAt = 0L
     private var transitionRetryCount = 0
-    // 以下はキャプチャ専用ワーカーからのみアクセスする再利用バッファ。
-    private var regionPixels = IntArray(0)
-    private var sampledPixels = IntArray(256)
-    private var sampledLuminance = DoubleArray(256)
-    private var scaledBitmap: Bitmap? = null
-    private var scaledCanvas: Canvas? = null
-    private val scaledPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private var scaledPixels = IntArray(0)
-    // メインスレッドの onDraw から同期判定するための最新壁紙スナップショット（不変配列）。
-    @Volatile private var lastSnapshot: WallpaperSnapshot? = null
+    // 旧ワーカーの撮影や解放が完了する前に再有効化しても、可変バッファを共有しない。
+    private class CaptureBuffers {
+        var regionPixels = IntArray(0)
+        var sampledPixels = IntArray(256)
+        var sampledLuminance = DoubleArray(256)
+        var scaledBitmap: Bitmap? = null
+        var scaledCanvas: Canvas? = null
+        val scaledPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        var scaledPixels = IntArray(0)
+    }
+
+    private class CaptureSession(
+        val thread: HandlerThread?,
+        val handler: Handler,
+        val buffers: CaptureBuffers,
+    ) {
+        // メインスレッドの描画から同期判定するための不変スナップショット。
+        @Volatile var lastSnapshot: WallpaperSnapshot? = null
+    }
+
     private var syncSampledPixels = IntArray(128)
     private var syncSampledLuminance = DoubleArray(128)
     // collect() で使い回す一時オブジェクト（メインスレッド専用）。
@@ -181,14 +195,7 @@ class HomeLabelBridge {
             "Wallpaper capture contract changed"
         }
         iconClass = icon
-        val dedicated =
-            runCatching {
-                HandlerThread("OneUIHomeLabels", Process.THREAD_PRIORITY_FOREGROUND).also {
-                    it.start()
-                }
-            }.getOrNull()
-        captureThread = dedicated
-        worker = dedicated?.let { Handler(it.looper) } ?: background
+        this.background = background
         changed = report
         installTransitionGuard(loader)
         try {
@@ -217,23 +224,22 @@ class HomeLabelBridge {
             ) {
                 "Finder color caller cannot be verified/deoptimized"
             }
-            // Actual PageIndicatorView.updateFinderButton calls this exact overload. Only tracked
-            // Finder
-            // instances are intercepted; preserve Samsung's newer native request for later
-            // restoration.
-            ModernHook.hookMethod(
+            // 検索ボタンに対する純正の色変更を保存し、無効化時に復元する。
+            ModernHook.aroundMethod(
                 TextView::class.java.compatibleMethod("setTextColor", Int::class.javaPrimitiveType),
-                object : ModernHook.Callback() {
-                    override fun beforeHookedMethod(p: ModernHook.Param) {
-                        if (!enabled || ownTextColor || Looper.myLooper() != Looper.getMainLooper())
-                            return
-                        val original = saved.get(p.thisObject)
-                        if (original == null || !original.finder || original.applied == null) return
-                        original.textColors = ColorStateList.valueOf(p.args[0] as Int)
-                        p.args[0] = original.applied
-                    }
-                },
-            )
+            ) { chain ->
+                if (!enabled || ownTextColor || Looper.myLooper() != Looper.getMainLooper())
+                    return@aroundMethod chain.proceed()
+                val original = saved[chain.thisObject as? TextView]
+                if (original == null || !original.finder || original.applied == null)
+                    return@aroundMethod chain.proceed()
+                val color = chain.getArg(0) as Int
+                original.textColors = ColorStateList.valueOf(color)
+                if (original.applied == color) return@aroundMethod chain.proceed()
+                val args = chain.args.toTypedArray()
+                args[0] = original.applied
+                chain.proceed(args)
+            }
         } catch (t: Throwable) {
             finderClass = null
             HookEntry.log("LOCAL_FINDER_UNSUPPORTED " + t)
@@ -242,78 +248,69 @@ class HomeLabelBridge {
         // 既に判定済みのラベルは同じフレーム内で即座に再適用して白チラつきを防ぎつつ再計測を予約する。
         val style =
             DexSymbols.findClass("com.honeyspace.sdk.source.entity.ItemStyle", false, loader)
-        ModernHook.hookMethod(
-            icon.compatibleMethod("setItemStyle", style),
-            object : ModernHook.Callback() {
-                override fun afterHookedMethod(p: ModernHook.Param) {
-                    if (p.hasThrowable() || !enabled || failed) return
-                    val view = p.thisObject as? TextView
-                    if (view != null && Looper.myLooper() == Looper.getMainLooper()) {
-                        val original = saved[view]
-                        val applied = original?.applied
-                        if (original != null && !original.finder && !original.pending && applied != null) {
-                            runCatching {
-                                if (getColor!!.invoke(view) != applied) {
-                                    setColor!!.invoke(view, applied)
-                                } else if (view.currentTextColor != applied) {
-                                    setTextColor(view, applied)
-                                }
-                            }
+        ModernHook.aroundMethod(icon.compatibleMethod("setItemStyle", style)) { chain ->
+            val result = chain.proceed()
+            if (!enabled || failed) return@aroundMethod result
+            val view = chain.thisObject as? TextView
+            if (view != null && Looper.myLooper() == Looper.getMainLooper()) {
+                val original = saved[view]
+                val applied = original?.applied
+                if (original != null && !original.finder && !original.pending && applied != null) {
+                    runCatching {
+                        if (getColor!!.invoke(view) != applied) {
+                            setColor!!.invoke(view, applied)
+                        } else if (view.currentTextColor != applied) {
+                            setTextColor(view, applied)
                         }
                     }
-                    requestLiveSample(refreshBurst = true)
                 }
-            },
-        )
-        ModernHook.hookMethod(
-            icon.compatibleDeclaredMethod("onDraw", Canvas::class.java),
-            object : ModernHook.Callback() {
-                override fun beforeHookedMethod(p: ModernHook.Param) {
-                    if (
-                        !enabled ||
-                            failed ||
-                            geometryBlocked ||
-                            Looper.myLooper() != Looper.getMainLooper()
-                    )
-                        return
-                    val view = p.thisObject as? TextView ?: return
-                    if (saved.containsKey(view) || view.text.isEmpty()) return
-                    // フォーカス中のホーム画面ラベルのみを対象とする。
-                    val root = visibleHomeRoot(home.get()) ?: return
-                    if (
-                        view.rootView !== root ||
-                            root.height <= root.width ||
-                            !homeIcon(view)
-                    )
-                        return
-                    if (!view.getGlobalVisibleRect(collectVisible)) return
-                    try {
-                        val original = remember(view)!!
-                        original.original = getColor!!.invoke(view) as Int?
-                        // 直近の壁紙スナップショットが新鮮なら、同じ描画フレーム（遅延 0ms）で同期判定して即適用する。
-                        val cachedColor = tryApplyFromCachedSnapshot(view, root)
-                        if (cachedColor != null) {
-                            original.pending = false
-                            original.applied = cachedColor
-                            original.candidate = cachedColor
-                            setColor!!.invoke(view, cachedColor)
-                            initialReveals++
-                            requestLiveSample(refreshBurst = true)
-                        } else {
-                            original.pending = true
-                            original.applied = Color.TRANSPARENT
-                            // キャッシュ未取得時のみ一時的にラベルを隠し、進行中キャプチャを潰さず即時計測を走らせる。
-                            setColor!!.invoke(view, Color.TRANSPARENT)
-                            requestLiveSample(refreshBurst = true, forceImmediate = true)
-                        }
-                    } catch (t: Throwable) {
-                        disable(t)
-                    }
-                }
-            },
-        )
+            }
+            requestLiveSample(refreshBurst = true)
+            result
+        }
+        ModernHook.aroundMethod(icon.compatibleDeclaredMethod("onDraw", Canvas::class.java)) { chain ->
+            if (!enabled || failed || geometryBlocked || Looper.myLooper() != Looper.getMainLooper())
+                return@aroundMethod chain.proceed()
+            prepareLabel(chain.thisObject as? TextView ?: return@aroundMethod chain.proceed())
+            chain.proceed()
+        }
         state = "off"
         HookEntry.log("LOCAL_LABEL_READY wallpaper-only screenshot; native per-icon color API")
+    }
+
+    private fun prepareLabel(view: TextView) {
+        if (saved.containsKey(view) || view.text.isEmpty()) return
+        // フォーカス中のホーム画面ラベルのみを対象とする。
+        val root = visibleHomeRoot(home.get()) ?: return
+        if (
+            view.rootView !== root ||
+                root.height <= root.width ||
+                !homeIcon(view)
+        )
+            return
+        if (!view.getGlobalVisibleRect(collectVisible)) return
+        try {
+            val original = remember(view)!!
+            original.original = getColor!!.invoke(view) as Int?
+            // 直近の壁紙スナップショットが新鮮なら、同じ描画フレーム（遅延 0ms）で同期判定して即適用する。
+            val cachedColor = tryApplyFromCachedSnapshot(view, root)
+            if (cachedColor != null) {
+                original.pending = false
+                original.applied = cachedColor
+                original.candidate = cachedColor
+                setColor!!.invoke(view, cachedColor)
+                initialReveals++
+                requestLiveSample(refreshBurst = true)
+            } else {
+                original.pending = true
+                original.applied = Color.TRANSPARENT
+                // キャッシュ未取得時のみ一時的にラベルを隠し、進行中キャプチャを潰さず即時計測を走らせる。
+                setColor!!.invoke(view, Color.TRANSPARENT)
+                requestLiveSample(refreshBurst = true, forceImmediate = true)
+            }
+        } catch (t: Throwable) {
+            disable(t)
+        }
     }
 
     private fun installTransitionGuard(loader: ClassLoader?) {
@@ -340,7 +337,7 @@ class HomeLabelBridge {
     }
 
     private fun isTransitionActive(): Boolean {
-        // The options can be prepared before Shell or window focus reports the launch.
+        // 起動通知やフォーカス変更より早くオプションが準備されることがある。
         if (launchOptionsAt != 0L && SystemClock.uptimeMillis() - launchOptionsAt < 250L) return true
         return try {
             gestureInProgress()
@@ -349,39 +346,53 @@ class HomeLabelBridge {
         }
     }
 
-    internal fun idleForHotReload() = !busy
+    internal fun idleForHotReload() = capturesInFlight == 0
+
+    private fun startCapture(): CaptureSession {
+        val buffers = CaptureBuffers()
+        val thread = runCatching {
+            HandlerThread("OneUIHomeLabels", Process.THREAD_PRIORITY_FOREGROUND).also { it.start() }
+        }.getOrNull()
+        val handler = try {
+            thread?.let { Handler(it.looper) } ?: checkNotNull(background)
+        } catch (error: Throwable) {
+            thread?.quitSafely()
+            throw error
+        }
+        return CaptureSession(thread, handler, buffers).also { captureSession = it }
+    }
+
+    private fun stopCapture() {
+        val session = captureSession ?: return
+        captureSession = null
+        // 共有ハンドラーが既に終了している場合も、撮影中のバッファは直接解放しない。
+        if (!session.handler.post { session.buffers.releaseCaptureBuffers() } && !busy)
+            session.buffers.releaseCaptureBuffers()
+        busy = false
+        session.thread?.quitSafely()
+    }
 
     internal fun closeForReload() {
         enabled = false
-        home.get()?.let(::detach)
+        detach()
         home.clear()
         geometry = null
-        lastSnapshot = null
         cancel()
+        stopCapture()
+        background = null
         restore()
         main.removeCallbacksAndMessages(null)
-        val thread = captureThread
-        captureThread = null
-        val activeWorker = worker
-        worker = null
-        if (activeWorker != null) {
-            activeWorker.post { releaseCaptureBuffers() }
-        }
-        thread?.quitSafely()
     }
 
     fun setHome(activity: Activity) {
         if ("com.sec.android.app.launcher.Launcher" != activity.javaClass.compatibleName()) return
-        val old = home.get()
-        if (old !== activity) {
-            if (old != null) detach(old)
-            home = WeakReference<Activity?>(activity)
+        if (home.get() !== activity) {
+            detach()
+            home = WeakReference(activity)
             geometry = null
-            val tree = activity.getWindow().getDecorView().getViewTreeObserver()
-            tree.addOnGlobalLayoutListener(layout)
-            tree.addOnScrollChangedListener(scroll)
-            tree.addOnWindowFocusChangeListener(focus)
         }
+        if (!enabled || failed) return
+        attach(activity)
         invalidate()
     }
 
@@ -391,36 +402,56 @@ class HomeLabelBridge {
 
     fun destroyed(activity: Activity) {
         if (home.get() !== activity) return
-        detach(activity)
+        detach()
         home.clear()
         geometry = null
-        lastSnapshot = null
         cancel()
+        stopCapture()
         restore()
-        worker?.post { releaseCaptureBuffers() }
     }
 
-    private fun detach(activity: Activity) {
-        val tree = activity.getWindow().getDecorView().getViewTreeObserver()
-        if (!tree.isAlive()) return
+    private fun attach(activity: Activity) {
+        val decor = activity.window.decorView
+        val tree = decor.viewTreeObserver
+        if (attachedDecor.get() === decor && attachedTree.get() === tree) return
+        detach()
+        if (!tree.isAlive) return
+        attachedDecor = WeakReference(decor)
+        attachedTree = WeakReference(tree)
+        tree.addOnGlobalLayoutListener(layout)
+        tree.addOnScrollChangedListener(scroll)
+        tree.addOnWindowFocusChangeListener(focus)
+    }
+
+    private fun detach() {
+        // ウィンドウへの接続で監視先が統合された場合は、移動先からも解除する。
+        val original = attachedTree.get()
+        val current = attachedDecor.get()?.viewTreeObserver
+        attachedTree.clear()
+        attachedDecor.clear()
+        if (original != null && original.isAlive) removeListeners(original)
+        if (current != null && current !== original && current.isAlive) removeListeners(current)
+    }
+
+    private fun removeListeners(tree: ViewTreeObserver) {
         tree.removeOnGlobalLayoutListener(layout)
         tree.removeOnScrollChangedListener(scroll)
         tree.removeOnWindowFocusChangeListener(focus)
     }
 
     fun setEnabled(value: Boolean) {
-        var value: Boolean = value
-        value = value and (iconClass != null && !failed)
-        if (value == enabled) return
-        enabled = value
+        val next = value && iconClass != null && !failed
+        if (next == enabled) return
+        enabled = next
         geometry = null
         cancel()
-        if (value) {
+        if (next) {
+            home.get()?.let(::attach)
             update("waiting")
             invalidate()
         } else {
-            lastSnapshot = null
-            worker?.post { releaseCaptureBuffers() }
+            detach()
+            stopCapture()
             restore()
             if (!failed) update("off")
         }
@@ -562,7 +593,7 @@ class HomeLabelBridge {
         )
         fade.addListener(object : AnimatorListenerAdapter() {
             private fun finish() {
-                // A weak-key map must not retain its key through Saved -> animator -> callback.
+                // アニメーションのコールバック経由で弱参照のキーを保持しない。
                 val current = target.get()
                 if (original.animator === fade) {
                     if (current != null && enabled && saved[current] === original)
@@ -601,6 +632,7 @@ class HomeLabelBridge {
     }
 
     private fun sample(layoutOnly: Boolean = false) {
+        if (!enabled || failed) return
         val activity = home.get()
         if (isTransitionActive()) {
             if (Trace.isEnabled()) Trace.setCounter("OneUI Home wallpaper sample deferred", 1)
@@ -660,8 +692,10 @@ class HomeLabelBridge {
             }
             val epoch: Long = generation
             lastSampleRequestedAt = SystemClock.uptimeMillis()
+            val session = captureSession ?: startCapture()
+            check(session.handler.post { session.capture(targets, screen, rotation, epoch) })
+            capturesInFlight++
             busy = true
-            worker!!.post(Runnable { capture(targets, screen, rotation, epoch) })
         } catch (t: Throwable) {
             disable(t)
         }
@@ -684,7 +718,7 @@ class HomeLabelBridge {
                 text!!.getText().length == 0 || textLayout == null || textLayout.getLineCount() == 0
             )
                 return
-            // TextView total padding includes the compound drawable above Samsung's app label.
+            // 純正ラベル上のアイコンも TextView の総余白に含まれる。
             collectMatrix.reset()
             view.transformMatrixToGlobal(collectMatrix)
             val regions = ArrayList<RectF?>()
@@ -693,9 +727,7 @@ class HomeLabelBridge {
             for (i in 0 until (if (finder) 1 else textLayout.getLineCount())) {
                 val line: RectF?
                 if (finder) {
-                    // StrokeTextView draws at compoundPaddingLeft/getBaseline, not Layout's padded
-                    // line box.
-                    // Its fixed-height view is shorter than the font line box on this Samsung font.
+                    // 描画位置は複合余白とベースラインで決まり、固定高は行の高さより小さい。
                     if (view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) return
                     val ink = Rect()
                     val title = text!!.getText().toString()
@@ -738,8 +770,7 @@ class HomeLabelBridge {
                     HomeLabelBridge.Target(
                         text,
                         regions,
-                        // A tracked label can still be awaiting its first usable wallpaper frame,
-                        // or have returned to the native color after the capture timeout.
+                        // 初回の壁紙を待機中か、撮影の時間切れで純正色に戻っている場合がある。
                         prior?.applied,
                     )
                 target.finder = finder
@@ -779,7 +810,7 @@ class HomeLabelBridge {
         return false
     }
 
-    /* Draw only the Finder pill's backgrounds, never the text or child icons, over the wallpaper. */
+    /* 壁紙の上に検索バーの背景だけを描き、文字と子アイコンは除外する。 */
     private fun finderBackground(view: TextView?, target: HomeLabelBridge.Target) {
         val union = RectF(target.regions.get(0))
         for (rect in target.regions) union.union(rect!!)
@@ -873,7 +904,7 @@ class HomeLabelBridge {
      * キャッシュが無い・古い・幾何条件が合わない場合は null を返す。
      */
     private fun tryApplyFromCachedSnapshot(view: TextView, root: View): Int? {
-        val snap = lastSnapshot ?: return null
+        val snap = captureSession?.lastSnapshot ?: return null
         if (SystemClock.uptimeMillis() - snap.capturedAtMs > SNAPSHOT_MAX_AGE_MS) return null
         val rotation = root.display?.rotation ?: return null
         if (rotation != snap.rotation) return null
@@ -938,7 +969,7 @@ class HomeLabelBridge {
     }
 
     /** キャプチャ専用ワーカー上で再利用 Bitmap／配列を安全に解放する。 */
-    private fun releaseCaptureBuffers() {
+    private fun CaptureBuffers.releaseCaptureBuffers() {
         scaledBitmap?.let {
             if (!it.isRecycled) it.recycle()
         }
@@ -948,7 +979,7 @@ class HomeLabelBridge {
         regionPixels = IntArray(0)
     }
 
-    private fun capture(
+    private fun CaptureSession.capture(
         targets: MutableList<HomeLabelBridge.Target?>,
         screen: Rect,
         rotation: Int,
@@ -978,24 +1009,24 @@ class HomeLabelBridge {
                 val ratio = min(1f, CAPTURE_MAX_HEIGHT / raw.getHeight())
                 val scaledWidth = max(1, Math.round(raw.getWidth() * ratio))
                 val scaledHeight = max(1, Math.round(raw.getHeight() * ratio))
-                var buffer = scaledBitmap
+                var buffer = buffers.scaledBitmap
                 if (buffer == null || buffer.isRecycled || buffer.width != scaledWidth || buffer.height != scaledHeight) {
                     buffer?.let { if (!it.isRecycled) it.recycle() }
                     buffer = Bitmap.createBitmap(scaledWidth, scaledHeight, Config.ARGB_8888)
-                    scaledBitmap = buffer
-                    scaledCanvas = Canvas(buffer)
+                    buffers.scaledBitmap = buffer
+                    buffers.scaledCanvas = Canvas(buffer)
                 }
-                scaledCanvas!!.drawBitmap(
+                buffers.scaledCanvas!!.drawBitmap(
                     raw,
                     null,
                     Rect(0, 0, scaledWidth, scaledHeight),
-                    scaledPaint,
+                    buffers.scaledPaint,
                 )
                 val totalPixels = scaledWidth * scaledHeight
-                if (scaledPixels.size < totalPixels) {
-                    scaledPixels = IntArray(totalPixels)
+                if (buffers.scaledPixels.size < totalPixels) {
+                    buffers.scaledPixels = IntArray(totalPixels)
                 }
-                buffer.getPixels(scaledPixels, 0, scaledWidth, 0, 0, scaledWidth, scaledHeight)
+                buffer.getPixels(buffers.scaledPixels, 0, scaledWidth, 0, 0, scaledWidth, scaledHeight)
                 val capturedAt = SystemClock.uptimeMillis()
                 val prevSnap = lastSnapshot
                 val snapshotPixels =
@@ -1004,11 +1035,11 @@ class HomeLabelBridge {
                             prevSnap.width == scaledWidth &&
                             prevSnap.height == scaledHeight &&
                             prevSnap.pixels.size == totalPixels &&
-                            sameFramePixels(prevSnap.pixels, scaledPixels, totalPixels)
+                            sameFramePixels(prevSnap.pixels, buffers.scaledPixels, totalPixels)
                     ) {
                         prevSnap.pixels
                     } else {
-                        scaledPixels.copyOf(totalPixels)
+                        buffers.scaledPixels.copyOf(totalPixels)
                     }
                 lastSnapshot =
                     WallpaperSnapshot(
@@ -1024,8 +1055,8 @@ class HomeLabelBridge {
                 for (entry in targets) {
                     val target = requireNotNull(entry)
                     val pixels =
-                        readSamplesFromPixels(
-                            scaledPixels,
+                        buffers.readSamplesFromPixels(
+                            buffers.scaledPixels,
                             scaledWidth,
                             scaledHeight,
                             target,
@@ -1033,7 +1064,7 @@ class HomeLabelBridge {
                             ratio,
                         )
                     target.pixels = pixels
-                    val decision = LocalContrast.evaluate(pixels, target.previous, sampledLuminance)
+                    val decision = LocalContrast.evaluate(pixels, target.previous, buffers.sampledLuminance)
                     target.color = decision?.color
                     target.confident = decision?.confident == true
                 }
@@ -1049,6 +1080,8 @@ class HomeLabelBridge {
         val workerMs = captureElapsedMs
         main.post(
             Runnable {
+                capturesInFlight--
+                if (captureSession !== this@capture) return@Runnable
                 busy = false
                 if (retryWhenIdle) {
                     retryWhenIdle = false
@@ -1183,7 +1216,7 @@ class HomeLabelBridge {
     /**
      * 既に読み出し済みの縮小壁紙ピクセル配列からラベル領域を直接サンプリングする（JNI 呼び出しゼロ）。
      */
-    private fun readSamplesFromPixels(
+    private fun CaptureBuffers.readSamplesFromPixels(
         pixels: IntArray,
         width: Int,
         height: Int,
@@ -1291,7 +1324,9 @@ class HomeLabelBridge {
     private fun disable(t: Throwable) {
         failed = true
         enabled = false
+        detach()
         cancel()
+        stopCapture()
         restore()
         update("error:" + t.javaClass.getSimpleName())
         HookEntry.log("LOCAL_LABEL_DISABLED " + t)

@@ -8,7 +8,6 @@ import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import java.util.ArrayList
 import kotlin.concurrent.Volatile
@@ -25,6 +24,8 @@ class QuickPanelHooks {
     private val handles: MutableList<ModernHook.Handle?> = ArrayList<ModernHook.Handle?>()
     private val main: Handler = Handler(Looper.getMainLooper())
     private var context: Context? = null
+    private val worker = BackgroundExecutors.serial("OneUiQuickPanelConfig")
+    private var stopObserving: (() -> Unit)? = null
     private var adapter: QuickPanelHooks.Adapter? = null
     private var preview: QuickPanelNativePreview? = null
     private var iconCache: QuickPanelIconCache? = null
@@ -72,9 +73,6 @@ class QuickPanelHooks {
             } catch (error: Throwable) {
                 HookEntry.log("QUICK_PANEL_PREVIEW_UNAVAILABLE " + error.javaClass.getSimpleName())
             }
-            val thread = HandlerThread("OneUiQuickPanelConfig")
-            thread.start()
-            val worker = Handler(thread.getLooper())
             if (Build.VERSION.SDK_INT == 37 && app != null) {
                 try {
                     iconCache = QuickPanelIconCache(app, worker, loader)
@@ -88,34 +86,47 @@ class QuickPanelHooks {
                 }
             }
             val host = requireNotNull(context)
-            val observer = object : ContentObserver(worker) {
-                override fun onChange(self: Boolean, uri: Uri?) = read()
+            fun requestRead() {
+                if (!failed) runCatching { worker.execute { read() } }
+            }
+            val observer = object : ContentObserver(main) {
+                override fun onChange(self: Boolean, uri: Uri?) = requestRead()
             }
             val unlocked = object : BroadcastReceiver() {
-                override fun onReceive(c: Context?, i: Intent?) {
-                    worker.post { read() }
-                }
+                override fun onReceive(c: Context?, i: Intent?) = requestRead()
+            }
+            stopObserving = {
+                runCatching { host.contentResolver.unregisterContentObserver(observer) }
+                runCatching { host.unregisterReceiver(unlocked) }
             }
             ModernHook.onGenerationRetired {
                 failed = true
                 enabled = false
-                runCatching { host.contentResolver.unregisterContentObserver(observer) }
-                runCatching { host.unregisterReceiver(unlocked) }
-                worker.removeCallbacksAndMessages(null)
-                thread.quitSafely()
-                runCatching { routinesDetail?.close() }
+                stopWorker()
                 preview?.dispose()
                 adapter?.close()
             }
             ModernHook.afterGenerationActivation {
-                host.contentResolver.registerContentObserver(ConfigProvider.URI!!, false, observer)
-                host.registerReceiver(unlocked, IntentFilter(Intent.ACTION_USER_UNLOCKED), Context.RECEIVER_NOT_EXPORTED)
-                worker.post { read() }
+                if (failed) return@afterGenerationActivation
+                try {
+                    host.contentResolver.registerContentObserver(ConfigProvider.URI!!, false, observer)
+                    host.registerReceiver(unlocked, IntentFilter(Intent.ACTION_USER_UNLOCKED), Context.RECEIVER_NOT_EXPORTED)
+                    requestRead()
+                } catch (error: Throwable) {
+                    fail(error)
+                }
             }
             HookEntry.log("QUICK_PANEL_READY platform=" + Build.VERSION.SDK_INT)
         } catch (error: Throwable) {
             fail(error)
         }
+    }
+
+    private fun stopWorker() {
+        worker.shutdown()
+        stopObserving?.invoke()
+        runCatching { iconCache?.close() }
+        runCatching { routinesDetail?.close() }
     }
 
     private fun read() {
@@ -137,6 +148,7 @@ class QuickPanelHooks {
                         QuickPanelPolicy.percent(
                             c.getInt(c.getColumnIndexOrThrow(QuickPanelPolicy.KEYS!![i]))
                         )
+                    if (failed) return
                     iconCache?.setEnabled(systemUiEnabled)
                     routinesDetail?.setEnabled(systemUiEnabled)
                     main.post(
@@ -199,7 +211,7 @@ class QuickPanelHooks {
         for (h in handles) try {
             h!!.unhook()
         } catch (ignored: Throwable) {}
-        runCatching { routinesDetail?.close() }
+        stopWorker()
         main.post(
             Runnable {
                 try {

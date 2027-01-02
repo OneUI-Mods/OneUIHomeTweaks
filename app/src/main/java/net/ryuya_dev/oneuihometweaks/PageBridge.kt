@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import net.ryuya_dev.oneuihometweaks.compat.DexSymbols
 import net.ryuya_dev.oneuihometweaks.compat.compatibleDeclaredMethod
+import net.ryuya_dev.oneuihometweaks.compat.compatibleField
 import net.ryuya_dev.oneuihometweaks.compat.compatibleMethod
 import net.ryuya_dev.oneuihometweaks.compat.compatibleName
 import java.lang.ref.WeakReference
@@ -57,6 +58,7 @@ class PageBridge {
     companion object {
         internal const val WORKSPACE = "com.honeyspace.ui.honeypots.workspace.presentation.WorkspaceFastRecyclerView"
         private const val FREE_GRID = "com.honeyspace.ui.honeypots.freegrid.presentation.FreeGridFastRecyclerView"
+        private const val NORMAL_HOME = "com.honeyspace.sdk.HomeScreen\$Normal"
         private const val HOME_UP = "com.samsung.android.app.homestar"
     }
 
@@ -96,6 +98,12 @@ class PageBridge {
     private var spaceGeneration = -1L
     private var isDexSpace: Method? = null
     private var currentState: Method? = null
+    private var normalHomeState: Any? = null
+
+    private fun resolveNormalHomeState(loader: ClassLoader?) = runCatching {
+        DexSymbols.findClass(NORMAL_HOME, false, loader).compatibleField("INSTANCE").get(null)
+    }.getOrNull()
+
     private var visibleCount: Method? = null
     private var cells: Class<*>? = null
     private var indexedCellType: Method? = null
@@ -168,6 +176,7 @@ class PageBridge {
         visibleCount = workspace.compatibleMethod("getVisibleCount")
         currentState = workspace.compatibleDeclaredMethod("getCurrentState")
         currentState!!.setAccessible(true)
+        normalHomeState = resolveNormalHomeState(workspace.classLoader)
         val base = DexSymbols.findClass("com.honeyspace.ui.common.FastRecyclerView", false, loader)
         // スクロールの仮想呼び出しを含むことが確認できた呼び出し元の最適化を解除する。
         val scrollCaller = base.compatibleDeclaredMethod("swipeScrollToWithOverScroll", Int::class.javaPrimitiveType)
@@ -175,16 +184,15 @@ class PageBridge {
             "Workspace scroll caller signature changed"
         }
         check(ModernHook.deoptimize(scrollCaller)) { "Failed to deoptimize workspace scroll caller" }
-        val events: ModernHook.Callback =
-            object : ModernHook.Callback() {
-                override fun afterHookedMethod(param: ModernHook.Param) {
-                    if (!param.hasThrowable()) request(param.thisObject as ViewGroup)
-                }
-            }
+        val events = ModernHook.Around { chain ->
+            val result = chain.proceed()
+            request(chain.thisObject as ViewGroup)
+            result
+        }
         val installed = ArrayList<ModernHook.Handle?>()
         try {
             installed.add(
-                ModernHook.hookMethod(
+                ModernHook.aroundMethod(
                     WallpaperManager::class
                         .java
                         .getDeclaredMethod(
@@ -193,65 +201,47 @@ class PageBridge {
                             Float::class.javaPrimitiveType,
                             Float::class.javaPrimitiveType,
                         ),
-                    object : ModernHook.Callback() {
-                        override fun beforeHookedMethod(param: ModernHook.Param) {
-                            if (
-                                !enabled ||
-                                    failed ||
-                                    ownWallpaperWrite.get() == true ||
-                                    nativeWriterFailed ||
-                                    Looper.myLooper() != Looper.getMainLooper()
-                            )
-                                return
-                            val bridge = freeGrid?.takeIf { it.visible() } ?: this@PageBridge
-                            if (
-                                !bridge.enabled ||
-                                    bridge.failed ||
-                                    bridge.ownWallpaperWrite.get() == true
-                            )
-                                return
-                            val view = bridge.last.get() ?: return
-                            try {
-                                val position = bridge.position(view) ?: return
-                                if (param.args[0] !== position.token) return
-                                val incoming = param.args[1] as? Float ?: return
-                                // 送信元固有のステップ幅を、両方の値が標準の IPC で送られる前に同じインスタンスで補正する。
-                                (param.thisObject as WallpaperManager).setWallpaperOffsetSteps(
-                                    position.step,
-                                    0f,
-                                )
-                                param.args[1] = position.offset
-                                param.args[2] = 0.5f
-                                if (bridge.layoutRetry.hasAttempts) {
-                                    param.setObjectExtra("pageLayoutRetry", bridge)
-                                }
-                                if (abs(incoming - position.offset) > 0.001f) {
-                                    correctedNativeWrites++
-                                    if (correctedNativeWrites <= 4)
-                                        HookEntry.log(
-                                            "PAGE_NATIVE_WRITE_CORRECTED x=$incoming -> ${position.offset} step=${position.step}"
-                                        )
-                                }
-                            } catch (error: Throwable) {
-                                // 失敗後は補正を中止して標準の書き込みを続ける。
-                                nativeWriterFailed = true
+                ) { chain ->
+                    if (!enabled || failed || nativeWriterFailed || ownWallpaperWrite.get() == true ||
+                        Looper.myLooper() != Looper.getMainLooper()
+                    ) return@aroundMethod chain.proceed()
+                    val bridge = freeGrid?.takeIf { it.visible() } ?: this@PageBridge
+                    if (!bridge.enabled || bridge.failed || bridge.ownWallpaperWrite.get() == true)
+                        return@aroundMethod chain.proceed()
+                    val view = bridge.last.get() ?: return@aroundMethod chain.proceed()
+                    val incoming = chain.getArg(1) as? Float ?: return@aroundMethod chain.proceed()
+                    val position = try {
+                        val position = bridge.position(view)
+                        if (position == null || chain.getArg(0) !== position.token) null
+                        else {
+                            // 純正の送信元と同じインスタンスでステップ幅も補正する。
+                            (chain.thisObject as WallpaperManager).setWallpaperOffsetSteps(position.step, 0f)
+                            if (abs(incoming - position.offset) > 0.001f && ++correctedNativeWrites <= 4)
                                 HookEntry.log(
-                                    "PAGE_NATIVE_WRITE_UNAVAILABLE ${error.javaClass.simpleName}"
+                                    "PAGE_NATIVE_WRITE_CORRECTED x=$incoming -> ${position.offset} step=${position.step}"
                                 )
-                            }
+                            position
                         }
-
-                        override fun afterHookedMethod(param: ModernHook.Param) {
-                            // ホーム側の補正済み送信が先に成功した場合も、レイアウト待ちを終える。
-                            if (!param.hasThrowable()) {
-                                (param.getObjectExtra("pageLayoutRetry") as? PageBridge)?.removeLayoutRetry()
-                            }
-                        }
-                    },
-                )
+                    } catch (error: Throwable) {
+                        nativeWriterFailed = true
+                        HookEntry.log("PAGE_NATIVE_WRITE_UNAVAILABLE ${error.javaClass.simpleName}")
+                        null
+                    } ?: return@aroundMethod chain.proceed()
+                    val retryBridge = if (bridge.layoutRetry.hasAttempts) bridge else null
+                    val result = if (incoming == position.offset && chain.getArg(2) == 0.5f) {
+                        chain.proceed()
+                    } else {
+                        val args = chain.args.toTypedArray()
+                        args[1] = position.offset
+                        args[2] = 0.5f
+                        chain.proceed(args)
+                    }
+                    retryBridge?.removeLayoutRetry()
+                    result
+                }
             )
             installed.add(
-                ModernHook.hookMethod(
+                ModernHook.aroundMethod(
                     workspace.compatibleDeclaredMethod(
                         "notifyScrollX",
                         Int::class.javaPrimitiveType,
@@ -262,13 +252,13 @@ class PageBridge {
                 )
             )
             installed.add(
-                ModernHook.hookMethod(
+                ModernHook.aroundMethod(
                     workspace.compatibleDeclaredMethod("onAttachedToWindow"),
                     events,
                 )
             )
             installed.add(
-                ModernHook.hookMethod(
+                ModernHook.aroundMethod(
                     workspace.compatibleDeclaredMethod("onEndPageScrolling"),
                     events,
                 )
@@ -381,19 +371,19 @@ class PageBridge {
         visibleCount = workspace.compatibleMethod("getVisibleCount")
         currentState = workspace.compatibleDeclaredMethod("getCurrentState")
         currentState!!.setAccessible(true)
+        normalHomeState = resolveNormalHomeState(workspace.classLoader)
         indexedCellType =
             workspace.compatibleDeclaredMethod("getCellType", Int::class.javaPrimitiveType)
         indexedCellType!!.setAccessible(true)
         val installed = ArrayList<ModernHook.Handle?>()
-        val events: ModernHook.Callback =
-            object : ModernHook.Callback() {
-                override fun afterHookedMethod(param: ModernHook.Param) {
-                    if (!param.hasThrowable()) request(param.thisObject as ViewGroup)
-                }
-            }
+        val events = ModernHook.Around { chain ->
+            val result = chain.proceed()
+            request(chain.thisObject as ViewGroup)
+            result
+        }
         try {
             installed.add(
-                ModernHook.hookMethod(
+                ModernHook.aroundMethod(
                     workspace.compatibleDeclaredMethod(
                         "notifyScrollX",
                         Int::class.javaPrimitiveType,
@@ -404,13 +394,13 @@ class PageBridge {
                 )
             )
             installed.add(
-                ModernHook.hookMethod(
+                ModernHook.aroundMethod(
                     workspace.compatibleDeclaredMethod("onAttachedToWindow"),
                     events,
                 )
             )
             installed.add(
-                ModernHook.hookMethod(
+                ModernHook.aroundMethod(
                     workspace.compatibleDeclaredMethod("onEndPageScrolling"),
                     events,
                 )
@@ -480,6 +470,7 @@ class PageBridge {
     internal fun closeForReload() {
         enabled = false
         workspaceClass = null
+        normalHomeState = null
         mainHandler.removeCallbacksAndMessages(null)
         removeLayoutRetry()
         onOffsetSent = null
@@ -681,10 +672,10 @@ class PageBridge {
                 visibleCount!!.invoke(view) as Int != 1
         )
             return skip("desktop or multiple visible pages")
-        if (
-            "com.honeyspace.sdk.HomeScreen\$Normal" !=
-                currentState!!.invoke(view).javaClass.compatibleName()
-        )
+        val state = currentState!!.invoke(view)
+        val normal = normalHomeState
+        val isNormal = if (normal != null) state === normal else state.javaClass.compatibleName() == NORMAL_HOME
+        if (!isNormal)
             return skip("workspace is outside normal home mode")
         if (pagePositions.size < view.childCount) pagePositions = IntArray(view.childCount)
         var count = 0
