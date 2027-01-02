@@ -4,14 +4,13 @@ import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import dev.ryuya.xposedkit.CancelHandle
 import dev.ryuya.xposedkit.CrashGuardPolicy
 import dev.ryuya.xposedkit.CrashGuardStorage
 import dev.ryuya.xposedkit.SystemServerCrashGuard as KitSystemServerCrashGuard
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.TimeUnit
 
 /** システムの起動判定と正常確認を同じモジュール、端末、解除世代に結び付ける。 */
 internal class SystemServerCrashGuard private constructor(
@@ -66,7 +65,7 @@ internal class SystemServerCrashGuard private constructor(
 
         private val schedulerLock = Any()
         private var healthyExecutor: ScheduledExecutorService? = null
-        private var pendingHealthy: ScheduledFuture<*>? = null
+        private var pendingHealthy: CancelHandle? = null
 
         /** 実際の `system_server` 環境向けにクラッシュ保護へ入場する。 */
         fun enter(resetEpoch: Long = 0L): SystemServerCrashGuard = enter(
@@ -148,39 +147,76 @@ internal class SystemServerCrashGuard private constructor(
             return (bounded + 1).coerceAtMost(MAX_CRASHES)
         }
 
-        /** 起動安定確認の遅延タイマーを予約し、指定時間経過後に `healthy()` を記録する。 */
+        /** 起動完了を確認した時点、または待ち時間の上限に達した時点で正常起動を記録する。 */
         fun scheduleHealthy(guard: SystemServerCrashGuard, delayMs: Long = HEALTHY_DELAY_MS) {
-            synchronized(schedulerLock) {
-                pendingHealthy?.cancel(false)
-                val executor = healthyExecutor ?: Executors.newSingleThreadScheduledExecutor { runnable ->
-                    Thread(runnable, "OneUiSystemGuardHealthy").apply { isDaemon = true }
-                }.also { healthyExecutor = it }
-                pendingHealthy = executor.schedule(
-                    {
-                        try {
-                            guard.healthy()
-                        } finally {
-                            synchronized(schedulerLock) {
-                                pendingHealthy = null
-                                healthyExecutor?.shutdown()
-                                healthyExecutor = null
-                            }
-                        }
-                    },
-                    delayMs.coerceAtLeast(0L),
-                    TimeUnit.MILLISECONDS,
+            scheduleHealthy(
+                guard = guard,
+                delayMs = delayMs,
+                minDelayMs = CrashGuardPolicy.DEFAULT_SYSTEM_BOOT_HEALTHY_MIN_DELAY_MS,
+                pollIntervalMs = CrashGuardPolicy.DEFAULT_SYSTEM_BOOT_POLL_INTERVAL_MS,
+                isBootCompleted = CrashGuardPolicy::isSystemBootCompleted,
+            )
+        }
+
+        /** テストでは起動判定と確認間隔を差し替え、返された実行先の終了を待てる。 */
+        internal fun scheduleHealthy(
+            guard: SystemServerCrashGuard,
+            delayMs: Long,
+            minDelayMs: Long,
+            pollIntervalMs: Long,
+            isBootCompleted: () -> Boolean,
+        ): ScheduledExecutorService = synchronized(schedulerLock) {
+            cancelPendingHealthyLocked()
+            val executor = Executors.newSingleThreadScheduledExecutor { runnable ->
+                Thread(runnable, "OneUiSystemGuardHealthy").apply { isDaemon = true }
+            }
+            healthyExecutor = executor
+            try {
+                pendingHealthy = CrashGuardPolicy.scheduleSystemHealthy(
+                    executor = executor,
+                    onHealthy = Runnable { recordHealthyIfCurrent(guard, executor) },
+                    minDelayMs = minDelayMs,
+                    maxDelayMs = delayMs.coerceAtLeast(0L),
+                    pollIntervalMs = pollIntervalMs,
+                    isBootCompleted = isBootCompleted,
                 )
+            } catch (error: Throwable) {
+                cancelPendingHealthyLocked()
+                throw error
+            }
+            executor
+        }
+
+        private fun recordHealthyIfCurrent(guard: SystemServerCrashGuard, executor: ScheduledExecutorService) {
+            try {
+                synchronized(schedulerLock) {
+                    if (healthyExecutor !== executor) return
+                }
+                // ファイルへの記録中も退避や再予約を受け付ける。
+                guard.healthy()
+            } finally {
+                synchronized(schedulerLock) {
+                    if (healthyExecutor === executor) {
+                        pendingHealthy = null
+                        healthyExecutor = null
+                    }
+                }
+                executor.shutdown()
             }
         }
 
-        /** ホットリロード退避時などに未実行の安定確認タイマーを停止する。 */
+        /** ホットリロード退避時などに未実行の正常起動確認を取り消す。 */
         fun cancelPendingHealthy() {
             synchronized(schedulerLock) {
-                pendingHealthy?.cancel(false)
-                pendingHealthy = null
-                healthyExecutor?.shutdownNow()
-                healthyExecutor = null
+                cancelPendingHealthyLocked()
             }
+        }
+
+        private fun cancelPendingHealthyLocked() {
+            pendingHealthy?.cancel()
+            pendingHealthy = null
+            healthyExecutor?.shutdownNow()
+            healthyExecutor = null
         }
     }
 }

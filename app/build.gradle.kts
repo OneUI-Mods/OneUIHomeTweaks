@@ -35,8 +35,8 @@ android {
         applicationId = "net.ryuya_dev.oneuihometweaks"
         minSdk = 35
         targetSdk = 37
-        versionCode = 433
-        versionName = "0.21.365"
+        versionCode = 434
+        versionName = "0.21.366"
         ndk {
             // Galaxy 実機は 64bit arm64-v8a 専用のため不要 ABI（libdexkit 等）を除外して APK を軽量化
             abiFilters += "arm64-v8a"
@@ -366,7 +366,7 @@ android {
 }
 
 dependencies {
-    implementation("dev.ryuya.xposedkit:xposed-runtime-kit:0.2.2")
+    implementation("dev.ryuya.xposedkit:xposed-runtime-kit:0.2.3")
     implementation("org.luckypray:dexkit:2.3.1")
     implementation("io.github.libxposed:service:102.0.0")
 

@@ -6,6 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class SystemServerCrashGuardTest {
     private fun withTempDir(block: (File) -> Unit) {
@@ -51,6 +55,81 @@ class SystemServerCrashGuardTest {
         val g3 = SystemServerCrashGuard.enter(guardFile, 100, "fp-1", 0L, 21_000L, 30_000L, 103) { _, _ -> }
         assertFalse(g3.blocked())
         assertEquals(0, g3.attempts())
+    }
+
+    private fun enterForSchedule(file: File, nowMillis: Long) =
+        SystemServerCrashGuard.enter(file, 100, "fp-1", 0L, nowMillis, nowMillis, 101) { _, _ -> }
+
+    private fun scheduleUntilBoot(guard: SystemServerCrashGuard, isBootCompleted: () -> Boolean) =
+        SystemServerCrashGuard.scheduleHealthy(
+            guard = guard,
+            delayMs = SystemServerCrashGuard.HEALTHY_DELAY_MS,
+            minDelayMs = 0L,
+            pollIntervalMs = 1L,
+            isBootCompleted = isBootCompleted,
+        )
+
+    /** 取り消しや再予約が済むまで起動判定の結果を保留し、古い予約に起動完了を返す。 */
+    private fun <T> duringBootCheck(guard: SystemServerCrashGuard, action: () -> T): T {
+        val started = CountDownLatch(1)
+        val bootCompleted = CompletableFuture<Boolean>()
+        val executor = scheduleUntilBoot(guard) {
+            started.countDown()
+            bootCompleted.join()
+        }
+        val result = try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            action()
+        } finally {
+            bootCompleted.complete(true)
+        }
+        assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS))
+        return result
+    }
+
+    @Test
+    fun bootCompletionClearsAttemptsBeforeMaximumDelay() = withTempDir { dir ->
+        val file = File(dir, "guard.properties")
+        val checks = AtomicInteger()
+        try {
+            val executor = scheduleUntilBoot(enterForSchedule(file, 1_000L)) {
+                checks.incrementAndGet() == 2
+            }
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS))
+            assertEquals(2, checks.get())
+            assertEquals(0, enterForSchedule(file, 2_000L).attempts())
+        } finally {
+            SystemServerCrashGuard.cancelPendingHealthy()
+        }
+    }
+
+    @Test
+    fun cancelPendingHealthyIgnoresLateBootCompletion() = withTempDir { dir ->
+        val file = File(dir, "guard.properties")
+        try {
+            duringBootCheck(enterForSchedule(file, 1_000L)) {
+                SystemServerCrashGuard.cancelPendingHealthy()
+            }
+            assertEquals(1, enterForSchedule(file, 2_000L).attempts())
+        } finally {
+            SystemServerCrashGuard.cancelPendingHealthy()
+        }
+    }
+
+    @Test
+    fun reschedulingMarksOnlyTheNewGuardHealthy() = withTempDir { dir ->
+        val oldFile = File(dir, "old.properties")
+        val newFile = File(dir, "new.properties")
+        try {
+            val newExecutor = duringBootCheck(enterForSchedule(oldFile, 1_000L)) {
+                scheduleUntilBoot(enterForSchedule(newFile, 1_000L)) { true }
+            }
+            assertTrue(newExecutor.awaitTermination(5, TimeUnit.SECONDS))
+            assertEquals(1, enterForSchedule(oldFile, 2_000L).attempts())
+            assertEquals(0, enterForSchedule(newFile, 2_000L).attempts())
+        } finally {
+            SystemServerCrashGuard.cancelPendingHealthy()
+        }
     }
 
     @Test
